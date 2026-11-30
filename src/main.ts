@@ -390,10 +390,14 @@ const PIPE_COUNT = 3;
 const PIPE_MIN_GAP = 0.8;
 
 /**
- * 구멍을 면에서 이만큼 띄운다(m). 면과 완전히 같은 평면에 두면 z-fighting이
- * 난다.
+ * 구멍을 면에서 이만큼 띄운다(m).
+ *
+ * 면과 완전히 같은 평면에 두면 z-fighting이 난다. 그런데 1cm를 띄워 뒀더니
+ * 헤드셋에서 구멍 테두리가 벽에서 떠 보였다 — 팔 길이에서 1cm는 그냥 보인다.
+ * 마스크는 색도 깊이도 안 쓰므로 여기서 떨 것은 노란 링 하나뿐이고, 그건
+ * 훨씬 얇은 틈으로도 충분하다.
  */
-const PORTAL_WALL_GAP = 0.01;
+const PORTAL_WALL_GAP = 0.004;
 
 /**
  * 자르는 평면을 면보다 이만큼 더 뒤에 둔다(m).
@@ -999,38 +1003,37 @@ roomFloor.hugEdges = true;
 
 // 돌아다닐 범위. 면마다 모양이 달라서 따로 준다.
 // 복도 바닥은 구멍 안쪽으로 좁게, 방 바닥은 넓게.
-/**
- * 관 바닥에서 걸을 수 있는 폭의 절반.
- *
- * 관은 둥글어서 구경 끝으로 갈수록 바닥이 솟는다. 가운데 쪽만 평평하다고 치고
- * 그만큼만 쓴다. 여덟 마리가 들어가기엔 좁지만, 길이 방향으로 줄을 서면 된다 —
- * 파이프 안에서 꿈틀대며 밀리는 게 그림으로도 맞다.
- */
-const CORRIDOR_HALF_X = PIPE_BORE * 0.3;
-
 /** 바퀴 몸의 반폭(m). 다리를 벌린 폭이라 그림자 판(몸길이의 0.7배)에서 딴다. */
 const ROACH_HALF_WIDTH = ROACH_LENGTH * 0.4;
 
 /**
- * 딛는 면을 관 '축'보다 이만큼 아래에 둔다(m). 구경의 절반이 아니다.
+ * 딛는 면을 구멍의 아래턱에서 이만큼만 띄운다(m).
  *
- * 전에는 구경의 절반, 즉 관의 맨 밑에 접하는 평면이었다. 둥근 관에 평평한
- * 바닥을 넣는 방법으로는 최악의 짝이다 — 접점은 딱 한 줄(x = 0)뿐이고, 거기서
- * 조금만 옆으로 가면 평면이 관 밖으로 나간다. 축에서 4.2cm 지점에서 벌써
- * 1.4cm를 뚫고 나가는데, 바퀴 키가 1cm도 안 되니 몸이 통째로 관 벽에 묻힌다.
+ * 둥근 관에 평평한 바닥을 넣으면 둘 중 하나를 고르게 된다. 맨 밑에 접하게
+ * 두면 접점이 딱 한 줄(x = 0)뿐이라 조금만 옆으로 가도 몸이 관 벽을 뚫고
+ * 나가고(실제로 복도의 여덟 마리가 전부 관 밖에 있었다), 안전하게 위로
+ * 올리면 이번엔 나오는 자리가 구멍 한가운데가 된다 — 헤드셋에서 '파이프와
+ * 바퀴가 붕 떠 있다'고 보인 게 그거다. 3.1cm를 띄워 뒀었다.
  *
- * 실제로 그랬다. 헤드셋에서 '파이프와 벽 사이 전환부에서 묻힌다'고 보였고,
- * 재 보니 복도에 있는 여덟 마리가 **전부** 관 밖에 있었다 — 가운데 선 놈도
- * 배가 관 벽과 같은 평면이었다(0.03cm 밖). 아래턱 선 자체가 구멍 테두리 위에
- * 놓여 있었으니, 거기를 걷는 바퀴는 스텐실에도 반쯤 잘렸다.
- *
- * 평평한 바닥이 관 안에 들어가려면 접선이 아니라 '현'이어야 한다. 바퀴가 쓸
- * 반폭에 몸 반폭을 더한 지점이 관 벽에 닿도록 깊이를 잡는다 — 피타고라스
- * 한 줄이고, 구경이나 복도 폭을 바꿔도 따라온다.
+ * 그래서 띄우는 높이를 먼저 정하고, 그 높이에서 관 안에 들어가는 폭을
+ * 거꾸로 구한다. 1.5cm면 구멍 아래턱을 타고 나오는 것으로 보이면서, 몸이
+ * 관 벽에 닿지 않는 폭이 아직 5.5cm 남는다.
  */
-const CORRIDOR_DROP = Math.sqrt(
-  (PIPE_BORE / 2) ** 2 - (CORRIDOR_HALF_X + ROACH_HALF_WIDTH) ** 2,
-);
+const CORRIDOR_LIFT = 0.015;
+/** 그 면이 관 '축'보다 얼마나 아래인지(m). */
+const CORRIDOR_DROP = PIPE_BORE / 2 - CORRIDOR_LIFT;
+
+/**
+ * 그 높이에서 걸을 수 있는 폭의 절반(m).
+ *
+ * 몸 반폭을 더한 지점이 관 벽에 꼭 닿는 데까지. 피타고라스 한 줄이고,
+ * 구경이나 띄우는 높이를 바꿔도 따라온다.
+ *
+ * 여덟 마리가 들어가기엔 좁다. 길이 방향으로 줄을 서면 되고, 파이프 안에서
+ * 꿈틀대며 밀리는 게 그림으로도 맞다.
+ */
+const CORRIDOR_HALF_X =
+  Math.sqrt((PIPE_BORE / 2) ** 2 - CORRIDOR_DROP ** 2) - ROACH_HALF_WIDTH;
 
 /**
  * 면의 반폭이 이보다 좁으면 서로 비키지 않는다(m).
@@ -2207,6 +2210,9 @@ const grabLocal = new THREE.Vector3();
 const roachWorld = new THREE.Vector3();
 /** [미리보기 전용] 가짜 손이 지금 집고 있는 자리. 창구들이 나눠 쓴다. */
 const fakePinchAt = new THREE.Vector3();
+/** [미리보기 전용] 가짜 손의 자세. 창구들이 이어서 쓴다. */
+let fakePinchYaw = 0;
+let fakePinchRoll = 0;
 /** 손이 가만히 있을 때 쓰는 속도. 새로 만들지 않으려고 하나 둔다. */
 const ZERO_VELOCITY = new THREE.Vector3();
 const flightFrom = new THREE.Vector3();
@@ -2220,19 +2226,45 @@ function landingSurface(): WalkSurface {
   return roomShell.surfaces.find((shell) => shell.label === 'floor')?.surface ?? roomFloor;
 }
 
+const handRight = new THREE.Vector3();
+const handUp = new THREE.Vector3();
+const handBasis = new THREE.Matrix4();
+const handQuat = new THREE.Quaternion();
+const parentQuat = new THREE.Quaternion();
+
 /**
- * 집힌 바퀴를 손끝에 둔다.
+ * 집힌 바퀴를 손끝에 두고, 손을 따라 돌린다.
  *
- * 면 로컬로 옮겨 놓는다. 그러면 자리를 다루는 나머지 코드가 그대로 돈다 —
- * 바퀴를 씬에 직접 매달면 '지금 어느 면 위인가'가 통째로 무너진다.
+ * 자리는 면 로컬로 옮겨 놓는다. 그러면 자리를 다루는 나머지 코드가 그대로
+ * 돈다 — 바퀴를 씬에 직접 매달면 '지금 어느 면 위인가'가 통째로 무너진다.
+ *
+ * 자세는 손에서 받는다. 처음에는 자리만 따라가게 두었는데, 헤드셋에서 손목을
+ * 돌려도 바퀴가 그대로 있어서 쥔 것이 아니라 손끝에 붙어 떠다니는 것으로
+ * 보였다. 손을 부모로 삼을 수는 없다 — 씬에 손이라는 노드가 없고, 있어도
+ * 바퀴는 면에 매달려 있어야 한다. 대신 손바닥이 만드는 기저를 그대로 쓴다.
+ *
+ * 손바닥 법선의 반대가 바퀴의 등이다. 손바닥을 아래로 하고 집으면 바퀴는
+ * 손가락 밑에 등을 위로 매달린다. 손가락 쪽이 머리다.
  */
-function carryRoach(unit: RoachUnit, point: THREE.Vector3): void {
+function carryRoach(unit: RoachUnit, hand: TrackedHand, point: THREE.Vector3): void {
   const node = unit.surface.node;
   node.updateMatrixWorld();
   grabLocal.copy(point);
   node.worldToLocal(grabLocal);
   unit.roach.root.position.copy(grabLocal);
   unit.roach.root.position.y -= HANG_DROP;
+
+  // 로컬 +Y가 등, +Z가 머리다. 오른손 좌표계라 X = Y × Z.
+  handRight.crossVectors(hand.palmNormal, hand.palmUp);
+  // 두 축이 나란하면 기저가 무너진다. 그 프레임은 자세를 그냥 둔다.
+  if (handRight.lengthSq() < 1e-6) return;
+  handRight.normalize().negate();
+  handBasis.makeBasis(handRight, handUp.copy(hand.palmNormal).negate(), hand.palmUp);
+  handQuat.setFromRotationMatrix(handBasis);
+
+  // 바퀴는 면에 매달려 있다. 월드 자세를 그 면 기준으로 바꿔 넣는다.
+  node.getWorldQuaternion(parentQuat);
+  unit.roach.root.quaternion.copy(parentQuat.invert()).multiply(handQuat);
 }
 
 /**
@@ -2360,7 +2392,7 @@ function applyGrabs(hands: TrackedHand[]): void {
 
     if (held !== undefined) {
       if (gap > PINCH_OPEN) dropRoach(held, hand.palmVelocity);
-      else carryRoach(held, pinchPoint);
+      else carryRoach(held, hand, pinchPoint);
       continue;
     }
 
@@ -2434,7 +2466,7 @@ function applyGrabs(hands: TrackedHand[]): void {
     caught.heldBy = hand;
     caught.flying = false;
     caught.roach.hold();
-    carryRoach(caught, pinchPoint);
+    carryRoach(caught, hand, pinchPoint);
     log(`${units.indexOf(caught)}번을 집었다`);
   }
 }
@@ -3191,24 +3223,26 @@ Object.assign(window, {
     if (unit === undefined) return '그런 바퀴 없음';
     unit.roach.root.getWorldPosition(roachWorld);
     fakePinchAt.copy(roachWorld);
-    setFakePinch(fakePinchAt, 0.02);
+    setFakePinch(fakePinchAt, 0.02, undefined, fakePinchYaw, fakePinchRoll);
     return roachWorld.toArray().map((c) => +c.toFixed(3));
   },
   // 쥔 손을 옮긴다. 월드 좌표다.
-  carry: (x: number, y: number, z: number) => {
+  carry: (x: number, y: number, z: number, yaw = 0, roll = 0) => {
     fakePinchAt.set(x, y, z);
-    setFakePinch(fakePinchAt, 0.02);
-    return [x, y, z];
+    fakePinchYaw = yaw;
+    fakePinchRoll = roll;
+    setFakePinch(fakePinchAt, 0.02, undefined, yaw, roll);
+    return [x, y, z, yaw, roll];
   },
   // 손가락을 벌린다. 쥐고 있던 놈이 떨어진다.
   letgo: () => {
-    setFakePinch(fakePinchAt, 0.09);
+    setFakePinch(fakePinchAt, 0.09, undefined, fakePinchYaw, fakePinchRoll);
     return '놓았다';
   },
   // 던진다. 손 속도를 주면서 손가락을 벌린다.
   toss: (vx = 2, vy = 0.8, vz = 0) => {
     tossVelocity.set(vx, vy, vz);
-    setFakePinch(fakePinchAt, 0.09, tossVelocity);
+    setFakePinch(fakePinchAt, 0.09, tossVelocity, fakePinchYaw, fakePinchRoll);
     return tossVelocity.toArray();
   },
   // 누가 손에 있고 누가 떨어지는 중인지.
@@ -3234,7 +3268,7 @@ Object.assign(window, {
     const prop = props[which];
     if (prop === undefined) return '그런 물건 없음';
     fakePinchAt.copy(prop.node.position);
-    setFakePinch(fakePinchAt, 0.02);
+    setFakePinch(fakePinchAt, 0.02, undefined, fakePinchYaw, fakePinchRoll);
     return prop.label;
   },
   // 바퀴가 지금 월드 어디인지. 면 로컬만으로는 카메라를 데려갈 수가 없다.

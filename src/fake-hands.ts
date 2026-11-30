@@ -112,12 +112,19 @@ export function setFakeFingertip(x: number, y: number, z: number): void {
  * 한 점에 모아 둔다 — 그걸로는 영영 집고 있는 손이 된다. 간격을 직접 주는
  * 창구가 따로 있어야 '벌린 손'을 흉내 낼 수 있다.
  *
+ * 손바닥 자세도 같이 준다. 쥔 것이 손을 따라 도는지는 손을 돌려 봐야 아는데,
+ * 가짜 손은 늘 같은 자세라 데스크톱에서는 한 번도 돌지 않았다.
+ *
  * @param gap 엄지-검지 간격(m). 좁으면 집은 것, 넓으면 편 것.
+ * @param yaw 월드 위를 축으로 손을 돌린 각(라디안)
+ * @param roll 손가락이 가리키는 축으로 손목을 비튼 각(라디안)
  */
 export function setFakePinch(
   point: THREE.Vector3,
   gap: number,
   velocity?: THREE.Vector3,
+  yaw = 0,
+  roll = 0,
 ): void {
   const hand = fakeHands[1];
   hand.tracked = true;
@@ -134,10 +141,21 @@ export function setFakePinch(
   else hand.palmVelocity.copy(velocity);
   // 때리기는 최고 속력으로 가른다. 집는 손이 때린 것이 되면 안 된다.
   hand.peakSpeed = 0;
+
+  // 바닥의 것을 집는 자세에서 시작한다 — 손바닥은 아래, 손가락은 -Z.
+  pinchSpin.setFromAxisAngle(ROLL_AXIS, roll);
+  pinchSpin.premultiply(pinchYaw.setFromAxisAngle(YAW_AXIS, yaw));
+  hand.palmNormal.set(0, -1, 0).applyQuaternion(pinchSpin);
+  hand.palmUp.set(0, 0, -1).applyQuaternion(pinchSpin);
 }
 
 /** 집는 두 손가락이 벌어지는 축. 아무 방향이어도 되고, 간격만 뜻이 있다. */
 const PINCH_AXIS = new THREE.Vector3(1, 0, 0);
+const YAW_AXIS = new THREE.Vector3(0, 1, 0);
+/** 손가락이 가리키는 쪽. 손목을 비트는 축이다. */
+const ROLL_AXIS = new THREE.Vector3(0, 0, -1);
+const pinchSpin = new THREE.Quaternion();
+const pinchYaw = new THREE.Quaternion();
 
 /** 오른손을 치운다. 때려 본 뒤 계속 거기 있으면 매 프레임 때리게 된다. */
 export function clearFakeHand(): void {

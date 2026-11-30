@@ -1261,10 +1261,13 @@ export function makeRoach(): Roach {
     squashT = Math.min(1, squashT + dt * 8);
     const t = squashT * squashT * (3 - 2 * squashT);
 
+    // 높이를 20%까지 눌렀더니 헤드셋에서 그냥 평면이 됐다. 종이 한 장이
+    // 되면 '터진 덩어리'가 아니라 '스티커'로 보인다 — 바퀴는 눌려도 배가
+    // 남는다. 절반쯤 남기고, 대신 옆으로 더 퍼뜨려 눌린 티를 낸다.
     model.scale.set(
-      ROACH_LENGTH * (1 + 0.22 * t),
-      ROACH_LENGTH * (1 - 0.8 * t),
-      ROACH_LENGTH * (1 + 0.18 * t),
+      ROACH_LENGTH * (1 + 0.3 * t),
+      ROACH_LENGTH * (1 - 0.55 * t),
+      ROACH_LENGTH * (1 + 0.24 * t),
     );
 
     body.position.y = -0.03 * t;

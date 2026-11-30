@@ -1415,14 +1415,27 @@ export function makeRoach(): Roach {
       const shouldSwing = Math.sin(legPhase) * leg.tripod > 0;
 
       if (shouldSwing && !leg.swinging) {
-        // 막 뗐다. 지금 자리에서 출발해, 앞으로 반 보폭 나간 자리에 놓는다.
-        // 디딤이 끝날 때쯤 발이 쉬는 자리에서 반 보폭 뒤에 와 있게 된다.
+        // 막 뗐다. 발을 디딜 자리를 지금 정한다.
+        //
+        // 목표는 '디디는 순간 쉬는 자리에서 반 보폭 앞'이다. 그러면 디딤이
+        // 끝날 때 반 보폭 뒤가 되어 앞뒤가 대칭이 된다.
+        //
+        // 그런데 그 '쉬는 자리'는 여기서 재면 안 된다. 발이 공중에 있는 동안
+        // 몸도 한 보폭 나아가므로, 지금 자리를 기준으로 잡으면 발이 이미 반
+        // 보폭 뒤에 떨어지고 디딤 내내 한 보폭 반까지 끌려간다. 뒷다리는 그
+        // 끝에서 다리 길이를 넘어선다(0.944 > 0.900) — 더 못 뻗으니 IK가
+        // 각도를 자르고, 못 박혀 있어야 할 발이 땅을 긁는다. 가운데 다리도
+        // 아슬아슬하게 넘고(0.695 > 0.670), 앞다리는 거꾸로라 멀쩡하다.
+        // 헤드셋에서 '뒷다리 두 개가 질질 끌린다'고 보인 게 이거다.
+        //
+        // stride는 마침 반주기 동안 몸이 나아가는 거리와 같은 값이라,
+        // 한 보폭을 더해 주면 그게 곧 '디딜 때의 쉬는 자리'가 된다.
         leg.swinging = true;
         leg.swingStart = legPhase;
         leg.fromX = leg.footX;
         leg.fromZ = leg.footZ;
-        leg.toX = toGroundX(leg.restFootX, leg.restFootZ) + Math.sin(heading) * stride * 0.5;
-        leg.toZ = toGroundZ(leg.restFootX, leg.restFootZ) + Math.cos(heading) * stride * 0.5;
+        leg.toX = toGroundX(leg.restFootX, leg.restFootZ) + Math.sin(heading) * stride * 1.5;
+        leg.toZ = toGroundZ(leg.restFootX, leg.restFootZ) + Math.cos(heading) * stride * 1.5;
       } else if (!shouldSwing && leg.swinging) {
         // 내려놓았다. 이 순간부터 이 발은 땅에 박힌다.
         leg.swinging = false;

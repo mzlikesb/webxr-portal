@@ -1007,33 +1007,35 @@ roomFloor.hugEdges = true;
 const ROACH_HALF_WIDTH = ROACH_LENGTH * 0.4;
 
 /**
- * 딛는 면을 구멍의 아래턱에서 이만큼만 띄운다(m).
+ * 딛는 면이 관 '축'보다 얼마나 아래인지(m). 관의 맨 밑에 닿는다.
  *
- * 둥근 관에 평평한 바닥을 넣으면 둘 중 하나를 고르게 된다. 맨 밑에 접하게
- * 두면 접점이 딱 한 줄(x = 0)뿐이라 조금만 옆으로 가도 몸이 관 벽을 뚫고
- * 나가고(실제로 복도의 여덟 마리가 전부 관 밖에 있었다), 안전하게 위로
- * 올리면 이번엔 나오는 자리가 구멍 한가운데가 된다 — 헤드셋에서 '파이프와
- * 바퀴가 붕 떠 있다'고 보인 게 그거다. 3.1cm를 띄워 뒀었다.
+ * 이 면은 더 이상 바퀴가 실제로 앉는 자리가 아니다 — 기준선일 뿐이고,
+ * 실제 높이는 아래 hugTube가 관의 둥근 벽에서 구한다. 그래서 맨 밑에
+ * 맞춰 둘 수 있고, 그 덕에 아래턱 선이 구멍의 맨 밑과 정확히 같아진다.
  *
- * 그래서 띄우는 높이를 먼저 정하고, 그 높이에서 관 안에 들어가는 폭을
- * 거꾸로 구한다. 1.5cm면 구멍 아래턱을 타고 나오는 것으로 보이면서, 몸이
- * 관 벽에 닿지 않는 폭이 아직 5.5cm 남는다.
+ * 평평한 면으로 버티던 때는 여기서 늘 둘 중 하나를 고르게 됐다. 맨 밑에
+ * 두면 가운데 한 줄 말고는 전부 관 벽을 뚫고 나가고, 안전하게 띄우면 이번엔
+ * 관 안에서 붕 떠 보인다. 두 번 다 헤드셋에서 보였다. 곡면을 따라가면
+ * 고를 것이 없어진다.
  */
-const CORRIDOR_LIFT = 0.015;
-/** 그 면이 관 '축'보다 얼마나 아래인지(m). */
-const CORRIDOR_DROP = PIPE_BORE / 2 - CORRIDOR_LIFT;
+const CORRIDOR_DROP = PIPE_BORE / 2;
 
 /**
- * 그 높이에서 걸을 수 있는 폭의 절반(m).
+ * 관 벽을 타고 오를 수 있는 각도(라디안). 관 맨 밑에서 잰다.
  *
- * 몸 반폭을 더한 지점이 관 벽에 꼭 닿는 데까지. 피타고라스 한 줄이고,
- * 구경이나 띄우는 높이를 바꿔도 따라온다.
+ * 50°까지. 더 올라가면 관 옆벽에 거의 수직으로 붙는데, 구멍으로 들여다볼 때
+ * 그 자리는 거의 안 보여서 올려 봐야 보이지 않는다.
+ */
+const TUBE_CLIMB = 0.87;
+
+/**
+ * 걸을 수 있는 가로 폭의 절반(m).
  *
- * 여덟 마리가 들어가기엔 좁다. 길이 방향으로 줄을 서면 되고, 파이프 안에서
- * 꿈틀대며 밀리는 게 그림으로도 맞다.
+ * 몸 반폭이 차지하는 각(몸 반폭 / 반지름)만큼은 덜 올라가야 몸 바깥쪽이
+ * 한계를 넘지 않는다. 거기서 가로로 환산한 값이다.
  */
 const CORRIDOR_HALF_X =
-  Math.sqrt((PIPE_BORE / 2) ** 2 - CORRIDOR_DROP ** 2) - ROACH_HALF_WIDTH;
+  (PIPE_BORE / 2) * Math.sin(TUBE_CLIMB - ROACH_HALF_WIDTH / (PIPE_BORE / 2));
 
 /**
  * 면의 반폭이 이보다 좁으면 서로 비키지 않는다(m).
@@ -2683,6 +2685,39 @@ function updateProps(dt: number): void {
   }
 }
 
+/** 관의 축. 복도 면의 로컬 +Z가 구멍 밖을 향하므로 그대로 축이다. */
+const TUBE_AXIS = new THREE.Vector3(0, 0, 1);
+const tubeRoll = new THREE.Quaternion();
+/** 입구에서 이 거리 안이면 기울기를 펴 나간다(m). */
+const TUBE_ROLL_TAPER = 0.06;
+
+/**
+ * 관의 둥근 벽에 바퀴를 앉힌다.
+ *
+ * 복도 면은 평면이고 관은 원통이다. 둘은 가운데 한 줄에서만 만나므로, 면을
+ * 그대로 쓰면 가로로 벗어난 몸이 관을 뚫고 나가거나(면을 맨 밑에 두면) 관
+ * 속에서 붕 뜬다(면을 띄우면). 헤드셋에서 두 번 다 보였다.
+ *
+ * 면은 좌표를 세는 기준으로만 두고, 실제 높이와 기울기는 여기서 원에서
+ * 구한다. 가로로 벗어난 만큼 올라앉고 그만큼 기운다 — 바퀴가 관 벽을 타고
+ * 도는 그림이 되고, 평면이면 꼭 골라야 했던 둘 중 하나가 사라진다.
+ *
+ * 덤으로 복도를 다시 넓힐 수 있다. 평면일 때는 폭을 넓힐수록 관에서 더
+ * 벗어나서 좁혀야 했고, 그 바람에 여덟 마리가 줄에서 막혔다.
+ */
+function hugTube(root: THREE.Object3D): void {
+  const radius = PIPE_BORE / 2;
+  const x = THREE.MathUtils.clamp(root.position.x, -CORRIDOR_HALF_X, CORRIDOR_HALF_X);
+  root.position.x = x;
+  root.position.y = radius - Math.sqrt(Math.max(0, radius * radius - x * x));
+
+  // 입구 가까이에서는 기울기를 편다. 관은 거기서 평평한 면과 만나고, 기운
+  // 채로 모서리를 넘으면 그 프레임에 자세가 통째로 튄다.
+  const taper = THREE.MathUtils.clamp(-root.position.z / TUBE_ROLL_TAPER, 0, 1);
+  tubeRoll.setFromAxisAngle(TUBE_AXIS, Math.asin(x / radius) * taper);
+  root.quaternion.premultiply(tubeRoll);
+}
+
 const viewerPosition = new THREE.Vector3();
 /** 자르는 평면이 놓일 자리(월드). 포털이 아니라 벽 위다. */
 const portalPlanePoint = new THREE.Vector3();
@@ -2945,11 +2980,7 @@ function stepFrame(time: DOMHighResTimeStamp, frame?: XRFrame): void {
     // 있었다. 관 반지름의 세 배다.
     //
     // 옆으로는 넘을 곳이 없다 — 넘으면 관 밖, 즉 벽 속이다. 못 넘게 한다.
-    if (corridors.has(unit.surface)) {
-      const x = unit.roach.root.position.x;
-      if (x > CORRIDOR_HALF_X) unit.roach.root.position.x = CORRIDOR_HALF_X;
-      else if (x < -CORRIDOR_HALF_X) unit.roach.root.position.x = -CORRIDOR_HALF_X;
-    }
+    if (corridors.has(unit.surface)) hugTube(unit.roach.root);
 
     // 짜부러진 놈은 그 자리에 그대로 둔다.
     if (unit.roach.isSquashed()) continue;

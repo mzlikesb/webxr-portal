@@ -538,6 +538,15 @@ const GORE_SPREAD = 0.5;
 /** 짜부러진 뒤 다리가 떠는 시간(초). */
 const TWITCH_TIME = 2.4;
 
+/**
+ * 손가락이 쥐는 자리(모델 로컬).
+ *
+ * 등 가운데, 앞가슴판 바로 뒤다. 사람이 바퀴를 집으면 거기를 집는다 —
+ * 다리도 더듬이도 아니고 납작한 등판이다.
+ */
+const GRIP = new THREE.Vector3(0, 0.2, 0.05);
+const gripOffset = new THREE.Vector3();
+
 /** 바닥 자국 무늬를 캔버스에 그린다. 딱 한 번 돈다. */
 function paintSplat(): THREE.Texture {
   const size = 256;
@@ -1211,21 +1220,29 @@ export function makeRoach(): Roach {
 
     model.scale.setScalar(ROACH_LENGTH);
 
-    // 몸통: 손가락 사이에서 비틀린다. 주기가 다른 셋을 축마다 따로 줘서,
-    // 되풀이되는 자세가 눈에 띄지 않게 한다.
+    // 몸통은 따로 비틀지 않는다. 비틀면 잡힌 자리까지 같이 움직여서, 아래에서
+    // 애써 고정한 것이 무너진다. 몸부림은 model 하나에 모으고 나머지는
+    // 다리와 더듬이가 낸다.
     body.position.y = 0;
-    body.rotation.set(
-      Math.sin(heldT * 9.3) * 0.22,
-      Math.sin(heldT * 5.1) * 0.26,
-      Math.sin(heldT * 7.7) * 0.3,
+    body.rotation.set(0, 0, 0);
+
+    // 주기가 다른 셋을 축마다 따로 줘서 되풀이되는 자세가 눈에 안 띄게 한다.
+    model.rotation.set(
+      Math.sin(heldT * 3.7) * 0.34,
+      Math.sin(heldT * 2.9) * 0.4,
+      Math.sin(heldT * 3.1) * 0.45,
     );
 
-    // 몸 전체는 붙들린 자리를 축으로 느리게 몸부림친다.
-    model.rotation.set(
-      Math.sin(heldT * 3.1) * 0.3,
-      Math.sin(heldT * 2.3) * 0.35,
-      Math.sin(heldT * 2.7) * 0.4,
-    );
+    // ── 잡힌 자리는 손가락에 박혀 있어야 한다 ──
+    //
+    // model을 그냥 돌리면 몸이 제 원점(땅에 닿는 배 밑)을 축으로 돈다. 그
+    // 점은 손가락이 쥔 데가 아니라서, 등을 집었는데 몸이 배를 축으로 휘둘려
+    // 잡은 자리가 손에서 미끄러지는 그림이 된다.
+    //
+    // 쥔 점이 제자리에 남도록 몸 전체를 되민다. 회전이 그 점을 R·g로 옮기니,
+    // 그만큼 반대로 옮겨 놓으면 R이 무엇이든 그 점은 원점에 머문다.
+    gripOffset.copy(GRIP).applyEuler(model.rotation).multiplyScalar(-ROACH_LENGTH);
+    model.position.copy(gripOffset);
 
     legs.forEach((leg, i) => {
       const t = heldT * (15 + i * 2.6) + i * 1.9;
@@ -1263,10 +1280,11 @@ export function makeRoach(): Roach {
 
     // 높이를 20%까지 눌렀더니 헤드셋에서 그냥 평면이 됐다. 종이 한 장이
     // 되면 '터진 덩어리'가 아니라 '스티커'로 보인다 — 바퀴는 눌려도 배가
-    // 남는다. 절반쯤 남기고, 대신 옆으로 더 퍼뜨려 눌린 티를 낸다.
+    // 남는다. 45%로 올렸다가 아직 낮다 해서 60%. 옆으로는 더 퍼뜨려
+    // 눌린 티를 낸다.
     model.scale.set(
       ROACH_LENGTH * (1 + 0.3 * t),
-      ROACH_LENGTH * (1 - 0.55 * t),
+      ROACH_LENGTH * (1 - 0.4 * t),
       ROACH_LENGTH * (1 + 0.24 * t),
     );
 
@@ -1577,6 +1595,7 @@ export function makeRoach(): Roach {
       if (state !== 'held') return;
       state = 'wander';
       model.rotation.set(0, 0, 0);
+      model.position.set(0, 0, 0);
       body.rotation.set(0, 0, 0);
       plantAll();
       // 떨어진 자리에서 가만히 있을 리가 없다. 놀란 채로 시작한다.
@@ -1589,6 +1608,7 @@ export function makeRoach(): Roach {
       gore.group.visible = false;
       model.scale.setScalar(ROACH_LENGTH);
       model.rotation.set(0, 0, 0);
+      model.position.set(0, 0, 0);
       body.position.y = 0;
       body.rotation.set(0, 0, 0);
       plantAll();

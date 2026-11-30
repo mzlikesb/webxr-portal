@@ -518,9 +518,10 @@ function buildBody(
     fanHinge.visible = false;
     body.add(fanHinge);
 
+    // 길고 넓은 부채다. 몸보다 길어야 한다 — 짧으면 '등이 벌어졌다'로 보인다.
     const fan = new THREE.Mesh(sphereGeometry(0.3, 12, 8), hindwingMaterial);
-    fan.scale.set(1.5, 0.012, 0.95);
-    fan.position.set(side * 0.45, 0, -0.05);
+    fan.scale.set(2.0, 0.012, 0.8);
+    fan.position.set(side * 0.62, 0, -0.1);
     fanHinge.add(fan);
     hindwings.push(fanHinge);
   }
@@ -608,6 +609,17 @@ function makeContactShadow(): THREE.Mesh {
 const GORE_SPREAD = 0.5;
 /** 짜부러진 뒤 다리가 떠는 시간(초). */
 const TWITCH_TIME = 2.4;
+
+/**
+ * 날갯짓 각속도(라디안/초). 23Hz다.
+ *
+ * 지어낸 값이 아니라 실측이다 — Periplaneta americana를 25°C에서 재면
+ * 23Hz가 나온다. 처음엔 9Hz쯤으로 깎아 뒀는데, 그러면 낱장이 하나하나
+ * 보여서 나비나 새가 된다. 바퀴의 뒷날개는 사람 눈에 낱장이 안 보이고
+ * 어른거리는 것으로만 보이고, 23Hz가 바로 그 모습이다. 그래서 진폭은
+ * 작게 준다 — 빠르고 작게 떠는 것이 실제로 보이는 그림이다.
+ */
+const WINGBEAT = 23 * Math.PI * 2;
 
 /**
  * 손가락이 쥐는 자리(모델 로컬).
@@ -1355,10 +1367,16 @@ export function makeRoach(): Roach {
   /**
    * 활강하는 자세.
    *
-   * 바퀴는 날아오르지 못한다. 높은 데서 뛰어내려 미끄러져 내려올 뿐이고,
-   * 그래서 자세도 '나는 것'이 아니라 '버티는 것'에 가깝다 — 몸은 수평으로
-   * 펴고, 다리는 뒤로 접어 붙이고, 더듬이는 바람에 눕는다. 다리를 벌리고
-   * 있으면 나는 게 아니라 떨어지는 것으로 보인다.
+   * 바퀴는 날아오르지 못한다. 높은 데서 뛰어내려 미끄러져 내려올 뿐이다.
+   *
+   * 처음에는 이 자세를 상상으로 짰고, 틀린 데가 셋이었다. 찾아보고 고친다.
+   *
+   * · 딱지날개는 퍼덕이지 않는다. 펼친 채로 버티는 안정판이고, 실제로 나는
+   *   일은 뒷날개가 한다. 전에는 무당벌레처럼 둘 다 들어 올렸다.
+   * · 다리는 접지 않는다. 내려오는 내내 옆으로 쭉 뻗고 있다(ESA의 바퀴
+   *   착지 반응 연구가 그렇게 쟀다). 뒤로 접어 붙여 뒀던 건 새 쪽이다.
+   * · 몸은 흔들리지 않는다. 같은 연구가 '앞뒤 날개를 다 펴면 피치도 롤도
+   *   없는 안정된 자세가 된다'고 적는다. 전에는 몸통을 흔들어 뒀다.
    *
    * 진행 방향으로 몸을 돌리는 건 여기서 하지 않는다. 그건 날아가는 경로를
    * 아는 쪽(main.ts)의 일이다.
@@ -1370,32 +1388,42 @@ export function makeRoach(): Roach {
     model.position.set(0, 0, 0);
     model.rotation.set(0, 0, 0);
     body.position.y = 0;
-    body.rotation.set(Math.sin(glideT * 9) * 0.05, 0, Math.sin(glideT * 7) * 0.08);
+    // 날개를 다 펴면 자세가 안정된다. 흔들림은 거의 없다 — 남긴 건 완전히
+    // 굳어 보이지 않을 만큼이다.
+    body.rotation.set(Math.sin(glideT * 5) * 0.02, 0, Math.sin(glideT * 4.3) * 0.03);
 
     // 한 프레임에 활짝 펴지면 날개가 '나타난' 것으로 보인다. 0.12초에 걸쳐 편다.
     const open = Math.min(1, glideT / 0.12);
-    // 퍼덕임은 초당 아홉 번쯤. 실제 바퀴는 더 빠르지만, 그보다 빠르면
-    // 프레임에 걸려 오히려 멎은 것처럼 보인다.
-    const beat = Math.sin(glideT * 55);
+    const beat = Math.sin(glideT * WINGBEAT);
 
+    // 딱지날개: 앞·옆으로 쓸어 펴고 그대로 둔다. 퍼덕이지 않는다.
     elytra.forEach((hinge, i) => {
       const side = i === 0 ? 1 : -1;
-      hinge.rotation.z = side * (open * 1.25 - 0.12);
+      hinge.rotation.z = side * (open * 0.95 - 0.12);
+      // 딱지날개는 조금 앞으로. 뒷날개가 뒤로 빠지는 길을 비켜 준다.
+      hinge.rotation.y = -side * open * 0.3;
     });
+
+    // 뒷날개: 뒤로 젖혀 부채꼴로 펴고, 거기서 빠르고 작게 떤다.
     hindwings.forEach((hinge, i) => {
       const side = i === 0 ? 1 : -1;
       hinge.visible = true;
       hinge.scale.setScalar(Math.max(0.02, open));
-      hinge.rotation.z = side * (0.1 + beat * 0.45) * open;
-      hinge.rotation.x = beat * 0.2;
+      hinge.rotation.z = side * (0.28 + beat * 0.3) * open;
+      // 뒤로 쓸어 넘긴다. +X쪽 날개를 뒤(-Z)로 보내려면 Y 회전이 양수다 —
+      // 처음에 부호를 거꾸로 줬더니 두 장이 머리 위로 모여서, 나는 게 아니라
+      // 등에 뭘 얹은 것처럼 보였다.
+      hinge.rotation.y = side * 0.5 * open;
+      hinge.rotation.x = beat * 0.12;
     });
 
+    // 다리: 쉬는 방향 그대로 옆으로 쭉. 거의 곧게 편 채로 내려온다.
     legs.forEach((leg, i) => {
-      const flutter = Math.sin(glideT * 13 + i) * 0.08;
-      leg.hip.rotation.y = leg.restYaw * 0.4 + leg.side * 0.1;
-      leg.femur.rotation.z = 0.55 + flutter;
-      leg.knee.rotation.z = -1.5 + flutter;
-      leg.tarsus.rotation.z = 0.5;
+      const tremor = Math.sin(glideT * 9 + i * 1.3) * 0.05;
+      leg.hip.rotation.y = leg.restYaw;
+      leg.femur.rotation.z = -0.05 + tremor;
+      leg.knee.rotation.z = -0.12 + tremor;
+      leg.tarsus.rotation.z = 0.05;
     });
 
     for (const antenna of antennae) {

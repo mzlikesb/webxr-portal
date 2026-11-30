@@ -1883,6 +1883,8 @@ interface RoachUnit {
   flight: THREE.Vector3;
   /** 직전 프레임에 놀라 있었는지. 놀라는 '순간'에만 날지 말지를 가린다. */
   wasStartled: boolean;
+  /** 활강이 휘는 쪽과 세기(-1~1). 뛰어내릴 때 정한다. */
+  glideTurn: number;
 }
 
 /** 몇 마리나 둘지. 드로우콜을 재 보려고 올려 둔 값이기도 하다. */
@@ -1926,6 +1928,7 @@ for (let i = 0; i < ROACH_COUNT; i += 1) {
     flying: false,
     flight: new THREE.Vector3(),
     wasStartled: false,
+    glideTurn: 0,
   });
 
   // 두 벌 모두 배칭에 넘긴다. 안쪽은 재질이 달라 따로 묶인다.
@@ -1972,8 +1975,14 @@ camera.lookAt(0, 0.4, -0.85);
 const handTracker = makeHandTracker();
 scene.add(handTracker.debug);
 
-/** 손 관절 점을 보여 줄지. 데모를 찍을 때는 꺼야 한다. */
-let showHandDots = true;
+/**
+ * 손 관절 점을 보여 줄지.
+ *
+ * 꺼 둔 채로 시작한다. 손이 어디 잡혔는지 확인하려고 둔 디버그인데, 켜져
+ * 있으면 작품을 볼 때마다 손에 점이 스물다섯 개씩 달려 있다. 필요하면
+ * 손바닥 패널에서 켠다.
+ */
+let showHandDots = false;
 
 // ---------------------------------------------------------------------------
 // 손바닥 디버그 패널
@@ -2126,68 +2135,78 @@ function applyTouches(hands: TrackedHand[]): void {
   }
 }
 
+const contactLocal = new THREE.Vector3();
+/** 이번 프레임에 쓴 손 목록. 미리보기 창구가 판정을 되짚어 보려고 둔다. */
+let frameHands: TrackedHand[] | null = null;
+
+/**
+ * 손의 어느 한 점이라도 이 바퀴를 덮었는지.
+ *
+ * 손바닥 하나만 보면 안 된다. 사람 손은 18×10cm이고 손바닥 중심에서 손끝까지
+ * 10cm는 되는데, 사람은 벌레를 손가락 쪽으로 겨냥해 내려친다 — 손바닥 중심만
+ * 보면 정통으로 내려쳐도 손가락 밑에 있던 놈이 멀쩡히 살아남는다. 헤드셋에서
+ * '짜부가 잘 안 된다'고 한 게 이것이다.
+ *
+ * 손가락을 넣어도 안전한 건, 부르는 쪽이 이미 '손바닥으로 내려쳤다'를
+ * 가려 놓았기 때문이다. 손바닥이 면을 마주 보고 면 가까이 와 있으면 손가락도
+ * 같이 면에 닿아 있다. 찌르는 손은 그 문턱에서 이미 떨어진다.
+ */
+function underHand(hand: TrackedHand, node: THREE.Object3D, spot: THREE.Vector3): boolean {
+  for (const point of [hand.palm, ...hand.tips]) {
+    contactLocal.copy(point);
+    node.worldToLocal(contactLocal);
+    if (Math.abs(contactLocal.y) > SMASH_HEIGHT) continue;
+    const dx = contactLocal.x - spot.x;
+    const dz = contactLocal.z - spot.z;
+    if (dx * dx + dz * dz <= SMASH_RADIUS * SMASH_RADIUS) return true;
+  }
+  return false;
+}
+
 /**
  * 손바닥으로 내려친 자리의 바퀴를 짜부러뜨린다.
  *
- * '빠르게' + '면 가까이' 두 가지를 같이 본다. 속도만 보면 허공에서 손을 휘둘러도
- * 걸리고, 거리만 보면 천천히 손을 짚어도 죽는다. 면의 법선 방향 속도를 보므로
- * 벽이든 바닥이든 책상이든 같은 코드로 판정된다.
+ * '빠르게' + '면 가까이' + '손바닥이 면을 마주 봄' 셋을 같이 본다. 속도만
+ * 보면 허공에서 손을 휘둘러도 걸리고, 거리만 보면 천천히 손을 짚어도 죽는다.
+ * 그리고 자세를 안 보면 손가락으로 찌르는 것도 때린 게 된다 — 바닥의 벌레를
+ * 손가락으로 찌를 때도 손바닥은 아래를 보지만, 그때 손바닥은 한 뼘 뒤에 남는다.
+ *
+ * 면의 법선 기준으로 재므로 벽이든 바닥이든 책상이든 같은 코드로 풀린다.
  */
 function applySmashes(hands: TrackedHand[]): void {
   for (const hand of hands) {
     if (!hand.tracked) continue;
+    // 세기는 최근 최고 속력으로 가른다. 닿는 순간에는 이미 느려져 있다.
+    if (hand.peakSpeed < SMASH_SPEED) continue;
 
-    // 때리는 건 손바닥으로만 친다.
-    //
-    // 처음에는 손가락 끝 다섯 개도 접촉점으로 넣었다. 손바닥 중심이 손가락보다
-    // 한참 뒤에 있어서 그러지 않으면 안 맞는다고 봤는데, 그 때문에 손가락
-    // 하나를 갖다 대는 것도 때린 게 됐다. 손바닥이 면을 보는지까지 따져도
-    // 마찬가지였다 — 바닥의 벌레를 손가락으로 찌를 때도 손바닥은 아래를 본다.
-    //
-    // 내려칠 때는 손바닥이 벌레 위로 온다. 찌를 때는 손바닥이 한 뼘 뒤에 남는다.
-    // 접촉점을 손바닥 하나로 되돌리고, 대신 닿았다고 보는 거리를 조금 넓혔다.
-    for (const point of [hand.palm]) {
-      for (const unit of units) {
-        if (unit.roach.isSquashed()) continue;
-        if (unit.heldBy !== null || unit.flying) continue;
+    for (const unit of units) {
+      if (unit.roach.isSquashed()) continue;
+      if (unit.heldBy !== null || unit.flying) continue;
 
-        const node = unit.surface.node;
-        palmLocal.copy(point);
-        node.worldToLocal(palmLocal);
+      const node = unit.surface.node;
+      node.updateMatrixWorld();
+      node.getWorldQuaternion(surfaceQuat);
+      surfaceNormal.set(0, 1, 0).applyQuaternion(surfaceQuat);
 
-        const dx = palmLocal.x - unit.roach.root.position.x;
-        const dz = palmLocal.z - unit.roach.root.position.z;
-        const distance = Math.hypot(dx, dz);
+      // ── 내려친 것인가 ──
+      const facing = hand.palmNormal.dot(surfaceNormal);
+      if (facing > -SMASH_FACING) continue;
 
-        if (Math.abs(palmLocal.y) > SMASH_HEIGHT) continue;
-        if (distance > SMASH_RADIUS) continue;
+      // 속도는 방향만 바꾼다 — 위치처럼 원점을 빼면 안 된다.
+      palmVelocityLocal.copy(hand.palmVelocity).applyQuaternion(surfaceQuat.invert());
+      if (palmVelocityLocal.y > 0) continue;
 
-        // ── 손바닥이 면을 마주 봐야 한다 ──
-        //
-        // 접촉은 손바닥과 손가락 끝 여섯 점을 다 본다. 사람은 벌레를 손가락
-        // 쪽으로 겨냥해 때리니까 그래야 맞는다. 그런데 그 여섯 점만 보면
-        // 손가락 하나를 갖다 대는 것도 때린 것이 된다 — 헤드셋에서 실제로
-        // 그렇게 죽었다.
-        //
-        // 때리는 것과 찌르는 것의 차이는 손의 자세다. 내려칠 때 손바닥은 면을
-        // 마주 보고, 손가락으로 가리킬 때는 아니다. 손바닥 법선을 이미 읽고
-        // 있으니(디버그 패널이 쓴다) 그걸로 가른다.
-        node.getWorldQuaternion(surfaceQuat);
-        surfaceNormal.set(0, 1, 0).applyQuaternion(surfaceQuat);
-        const facing = hand.palmNormal.dot(surfaceNormal);
-        if (facing > -SMASH_FACING) continue;
+      palmLocal.copy(hand.palm);
+      node.worldToLocal(palmLocal);
+      if (Math.abs(palmLocal.y) > SMASH_HEIGHT) continue;
 
-        // 속도는 방향만 바꾼다 — 위치처럼 원점을 빼면 안 된다.
-        palmVelocityLocal.copy(hand.palmVelocity).applyQuaternion(surfaceQuat.invert());
-        // 지금은 '면 쪽으로 가고 있다'만 본다. 세기는 최근 최고 속력으로 가른다.
-        if (palmVelocityLocal.y > 0) continue;
-        if (hand.peakSpeed < SMASH_SPEED) continue;
+      // ── 무엇이 깔렸는가 ──
+      if (!underHand(hand, node, unit.roach.root.position)) continue;
 
-        unit.roach.squash();
-        squashed += 1;
-        // 때린 세기는 패널에 적는다. 기기에서 기준을 다시 맞출 때 쓴다.
-        lastSmash = `${hand.peakSpeed.toFixed(1)}m/s · ${(-facing).toFixed(2)}`;
-      }
+      unit.roach.squash();
+      squashed += 1;
+      // 때린 세기는 패널에 적는다. 기기에서 기준을 다시 맞출 때 쓴다.
+      lastSmash = `${hand.peakSpeed.toFixed(1)}m/s · ${(-facing).toFixed(2)}`;
     }
   }
 }
@@ -2315,7 +2334,10 @@ function dropRoach(unit: RoachUnit, velocity: THREE.Vector3): void {
   // 높은 데서 놓으면 날개를 편다. 떨어지는 대신 미끄러져 간다 — 손에서
   // 놓아 준 것이 그대로 날아가는 게 이 작품에서 제일 고약한 그림이다.
   unit.roach.root.getWorldPosition(roachWorld);
-  if (roachWorld.y > GLIDE_MIN_HEIGHT) unit.roach.glide();
+  if (roachWorld.y > GLIDE_MIN_HEIGHT) {
+    unit.glideTurn = (Math.random() * 2 - 1) * 0.8 + Math.sign(Math.random() - 0.5) * 0.2;
+    unit.roach.glide();
+  }
 
   log(`${units.indexOf(unit)}번을 놓았다 (${unit.flight.length().toFixed(1)}m/s)`);
 }
@@ -2452,6 +2474,13 @@ function applyGrabs(hands: TrackedHand[]): void {
     }
 
     if (gap > PINCH_CLOSE) continue;
+
+    // 빠르게 움직이는 손은 집는 손이 아니라 때리는 손이다.
+    //
+    // 집기가 때리기보다 먼저 도는데, 내려치는 순간 손가락 추적이 흔들려
+    // 엄지와 검지가 잠깐 붙은 것으로 읽히면 벌레가 짜부러지는 대신 손에
+    // 붙들린다. 때릴 만한 속력이면 집지 않는다.
+    if (hand.peakSpeed > SMASH_SPEED) continue;
 
     // 집는 자리에서 가장 가까운 것 하나. 바퀴든 물건이든, 둘을 한꺼번에
     // 집지는 않는다.
@@ -2770,9 +2799,22 @@ const GLIDE_MIN_HEIGHT = 0.9;
 /** 그 조건에서 날 확률. 늘 날면 패턴이 읽히고, 드물면 못 보고 지나간다. */
 const GLIDE_CHANCE = 0.45;
 /** 뛰어내릴 때의 수평 속력(m/s). */
-const GLIDE_SPEED = 1.3;
-/** 활강이 수렴하는 가라앉는 속도(m/s). 음수가 아래다. */
-const GLIDE_SINK = -0.55;
+const GLIDE_SPEED = 1.2;
+/**
+ * 활강이 수렴하는 가라앉는 속도(m/s). 음수가 아래다.
+ *
+ * 바퀴는 잘 나는 벌레가 아니다. 처음엔 1m 내려오는 동안 2.4m를 가게 해
+ * 뒀는데 그건 글라이더고, 실제로는 간 거리와 내려온 깊이가 엇비슷하다.
+ * 더 가파르게 떨어뜨린다.
+ */
+const GLIDE_SINK = -0.85;
+/**
+ * 활강이 한쪽으로 휘는 각속도(라디안/초).
+ *
+ * 곧게 날지 않는다 — ESA의 바퀴 착지 연구가 곡선과 나선 경로를 봤다.
+ * 마리마다 휘는 쪽과 세기를 달리 줘서 여덟이 같은 길로 가지 않게 한다.
+ */
+const GLIDE_TURN = 0.7;
 /** 활강 중 앞으로 가던 힘이 먹히는 비율(1/초). */
 const GLIDE_DRAG = 0.35;
 
@@ -2799,7 +2841,10 @@ function launchGlide(unit: RoachUnit): void {
 
   unit.flying = true;
   unit.flight.copy(glideDir).multiplyScalar(GLIDE_SPEED);
-  unit.flight.y = -0.15;
+  // 가라앉는 속도에 가깝게 출발한다. 0부터 붙이면 처음 한 뼘이 유난히
+  // 평평해서, 좁은 방에서는 그 구간만 보고 끝난다 — 글라이더로 보인다.
+  unit.flight.y = GLIDE_SINK * 0.6;
+  unit.glideTurn = (Math.random() * 2 - 1) * 0.8 + Math.sign(Math.random() - 0.5) * 0.2;
   unit.roach.glide();
   log(`${units.indexOf(unit)}번이 날았다`);
 }
@@ -2953,6 +2998,7 @@ function stepFrame(time: DOMHighResTimeStamp, frame?: XRFrame): void {
   }
 
   // 집기가 먼저다. 쥐고 있는 놈은 건드리기도 때리기도 건너뛰어야 한다.
+  frameHands = hands;
   applyGrabs(hands);
   applyTouches(hands);
   applySmashes(hands);
@@ -3036,10 +3082,20 @@ function stepFrame(time: DOMHighResTimeStamp, frame?: XRFrame): void {
       if (unit.roach.isGliding()) {
         // 날아오르지는 못한다. 가라앉는 속도가 정해진 값으로 수렴하고,
         // 앞으로 가던 힘은 천천히 먹힌다 — 그게 활강이다.
-        unit.flight.y += (GLIDE_SINK - unit.flight.y) * Math.min(1, dt * 2.5);
+        unit.flight.y += (GLIDE_SINK - unit.flight.y) * Math.min(1, dt * 4);
         const keep = Math.max(0, 1 - GLIDE_DRAG * dt);
         unit.flight.x *= keep;
         unit.flight.z *= keep;
+
+        // 곧게 날지 않는다. 가는 쪽을 조금씩 틀어 곡선·나선을 만든다.
+        const turn = GLIDE_TURN * unit.glideTurn * dt;
+        const cos = Math.cos(turn);
+        const sin = Math.sin(turn);
+        const vx = unit.flight.x;
+        const vz = unit.flight.z;
+        unit.flight.x = vx * cos + vz * sin;
+        unit.flight.z = -vx * sin + vz * cos;
+
         faceFlight(unit);
       } else {
         unit.flight.y -= FALL_GRAVITY * dt;
@@ -3348,7 +3404,7 @@ Object.assign(window, {
   //   slap(0, 0.2, true)       천천히 갖다 대기       → 살아야 한다
   //   slap(0, 2, false)        손바닥이 딴 데를 봄    → 살아야 한다
   //   slap(0, 2, true, true)   손가락만 빠르게 찌르기 → 살아야 한다
-  slap: (which = 0, speed = 2, facing = true, finger = false) => {
+  slap: (which = 0, speed = 2, facing = true, finger = false, offset = 0) => {
     const unit = units[which];
     if (unit === undefined) return '그런 바퀴 없음';
 
@@ -3366,7 +3422,11 @@ Object.assign(window, {
       : new THREE.Vector3(1, 0, 0).applyQuaternion(quat);
 
     // 찌르는 손은 손가락만 벌레에 닿고 손바닥은 한 뼘 뒤에 남는다.
-    const palmPoint = finger ? point.clone().addScaledVector(normal, 0.1) : point;
+    const palmPoint = finger ? point.clone().addScaledVector(normal, 0.1) : point.clone();
+    // offset은 손바닥 중심을 벌레에서 옆으로 비껴 놓는다. 실제로 내려칠 때
+    // 손바닥 중심이 벌레 바로 위에 오는 일은 거의 없다 — 손끝이 간다.
+    const sideways = new THREE.Vector3(1, 0, 0).applyQuaternion(quat).multiplyScalar(offset);
+    palmPoint.add(sideways);
     setFakeHand(
       'right',
       palmPoint,
@@ -3436,6 +3496,50 @@ Object.assign(window, {
     fakePinchAt.copy(prop.node.position);
     setFakePinch(fakePinchAt, 0.02, undefined, fakePinchYaw, fakePinchRoll);
     return prop.label;
+  },
+  /**
+   * 진짜 애니메이션 루프를 멈춘다. tick으로만 돈다.
+   *
+   * 사진을 찍으려면 필요하다. tick으로 원하는 순간에 맞춰 놓아도, 스크립트가
+   * 끝나고 셔터가 내려가기까지 진짜 프레임이 몇 장 돈다 — 그 사이 dt가
+   * 상한(0.1초)까지 들어오므로 한 장에 0.1초씩 간다. 걷는 놈은 2mm 움직여
+   * 상관없지만 날아가는 놈은 그 사이에 착지해 버려서, 활강을 찍으려 할 때마다
+   * 빈 화면이 나왔다.
+   */
+  pause: () => {
+    renderer.setAnimationLoop(null);
+    return '멈춤 — tick으로만 돈다';
+  },
+  resume: () => {
+    renderer.setAnimationLoop(renderFrame);
+    return '다시 돈다';
+  },
+  // 때리기 판정이 어디서 걸리는지 하나씩 찍는다.
+  why: (which = 0) => {
+    const unit = units[which];
+    const hand = (frameHands ?? []).find((h) => h.handedness === 'right');
+    if (hand === undefined) return '오른손 없음';
+    const node = unit.surface.node;
+    node.updateMatrixWorld();
+    node.getWorldQuaternion(surfaceQuat);
+    surfaceNormal.set(0, 1, 0).applyQuaternion(surfaceQuat);
+    const facing = hand.palmNormal.dot(surfaceNormal);
+    palmVelocityLocal.copy(hand.palmVelocity).applyQuaternion(surfaceQuat.clone().invert());
+    palmLocal.copy(hand.palm);
+    node.worldToLocal(palmLocal);
+    return {
+      추적: hand.tracked,
+      최고속력: +hand.peakSpeed.toFixed(2),
+      속력통과: hand.peakSpeed >= SMASH_SPEED,
+      마주봄: +facing.toFixed(2),
+      마주봄통과: facing <= -SMASH_FACING,
+      면쪽속도y: +palmVelocityLocal.y.toFixed(2),
+      다가옴통과: palmVelocityLocal.y <= 0,
+      손바닥높이: +palmLocal.y.toFixed(3),
+      높이통과: Math.abs(palmLocal.y) <= SMASH_HEIGHT,
+      덮음: underHand(hand, node, unit.roach.root.position),
+      상태: unit.roach.isSquashed() ? '짜부' : unit.flying ? '비행' : unit.heldBy ? '쥠' : '성함',
+    };
   },
   // 세이프 모드를 껐다 켠다.
   safe: (on = !safeMode) => {

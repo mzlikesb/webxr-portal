@@ -90,6 +90,10 @@ export function setFakeHand(
   hand.tracked = true;
   hand.palm.copy(palmPoint);
   for (const tip of hand.tips) tip.copy(tipPoint);
+  // 엄지만 떼어 놓는다. 다섯을 한 점에 모아 두면 엄지-검지 간격이 0이라
+  // 늘 '집은 손'으로 읽히고, 때리기는 집기 뒤에 도는 탓에 벌레가 짜부러지는
+  // 대신 붙들린다. 때리는 손은 펴져 있다.
+  hand.tips[0].addScaledVector(PINCH_AXIS, 0.08);
   hand.palmNormal.copy(palmNormal).normalize();
   hand.palmVelocity.copy(velocity);
   hand.peakSpeed = peakSpeed;

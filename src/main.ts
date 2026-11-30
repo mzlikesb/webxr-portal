@@ -1942,6 +1942,25 @@ for (let i = 0; i < ROACH_COUNT; i += 1) {
 // 벽·바닥·천장 중 뭘 집는지, 아래턱을 어디로 두는지 볼 수가 없다.
 // 렌더 루프의 tryPlacePipe가 가짜 방 평면이 들어온 첫 프레임에 뚫는다.
 
+/**
+ * 세이프 모드. 겉모습만 무해한 것으로 바꾼다. 행동은 그대로다.
+ *
+ * 이 작품을 못 보는 사람이 있다. 벌레 공포는 참으면 되는 게 아니라 보는
+ * 순간 방을 나가는 것이고, 보여 줄 자리에서 다른 버전이 없으면 그냥 못
+ * 보여 주는 작품이 된다.
+ *
+ * URL에 ?safe를 붙이면 켜진 채로 시작한다. 헤드셋 안에서 버튼을 눌러 주는
+ * 건 이미 늦었다 — 링크를 받은 사람이 처음 보는 화면부터 그쪽이어야 한다.
+ * 세션 안에서는 손바닥 패널로 껐다 켠다.
+ */
+let safeMode = new URLSearchParams(window.location.search).has('safe');
+
+function applySafeMode(): void {
+  for (const unit of units) unit.roach.setSafe(safeMode);
+}
+
+applySafeMode();
+
 // [미리보기 전용] 첫 프레임까지의 기본 시점. 구멍이 뚫리면 aimPreviewCamera가
 // 그 앞으로 데려간다. 세션에서는 헤드셋 포즈가 덮어쓴다.
 camera.position.set(1.7, 1.9, 0.7);
@@ -1992,6 +2011,15 @@ const debugPanel = makeDebugPanel([
     // 경우를 보려면 세션을 다시 시작하는 수밖에 없었다.
     label: '다시',
     press: repickPipes,
+  },
+  {
+    // 벌레를 못 보는 사람에게 보여 줄 때. 겉모습만 바뀐다.
+    label: '안전',
+    isOn: () => safeMode,
+    press: () => {
+      safeMode = !safeMode;
+      applySafeMode();
+    },
   },
 ]);
 scene.add(debugPanel.group);
@@ -3408,6 +3436,12 @@ Object.assign(window, {
     fakePinchAt.copy(prop.node.position);
     setFakePinch(fakePinchAt, 0.02, undefined, fakePinchYaw, fakePinchRoll);
     return prop.label;
+  },
+  // 세이프 모드를 껐다 켠다.
+  safe: (on = !safeMode) => {
+    safeMode = on;
+    applySafeMode();
+    return safeMode ? '먼지뭉치' : '바퀴';
   },
   // 바퀴 한 마리의 그리기 상태를 통째로 들여다본다.
   peek: (which = 0) => {

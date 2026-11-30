@@ -235,6 +235,15 @@ export interface Roach {
   glide(): void;
   /** 지금 활강 중인지. */
   isGliding(): boolean;
+
+  /**
+   * 겉모습만 무해한 것으로 갈아입힌다. 행동은 한 줄도 바뀌지 않는다.
+   *
+   * 벌레 공포가 있는 사람에게 이 작품을 보여 줄 유일한 길이다. 다리와
+   * 더듬이를 지우고 몸을 먼지뭉치로 바꾸며, 짜부러질 때 터져 나오는 것도
+   * 숨긴다 — 바닥 자국만 남는다.
+   */
+  setSafe(on: boolean): void;
   /** 지금 놀라 있는지. 높은 데서 놀란 놈이 날지 말지를 밖에서 가른다. */
   isStartled(): boolean;
   /**
@@ -715,6 +724,14 @@ function goreKit(): NonNullable<typeof goreAssets> {
 interface Gore {
   /** 이 그룹의 visible로 통째로 켜고 끈다 — 메시 하나하나는 배칭이 숨겨 둔다. */
   group: THREE.Group;
+  /**
+   * 터져 나온 것들만 따로 묶은 그룹.
+   *
+   * 세이프 모드에서는 이것만 끈다. 바닥 자국은 남겨 둔다 — 먼지뭉치가
+   * 눌린 자리에 얼룩이 남는 건 무해하고, 그게 없으면 '짜부러졌다'가
+   * 아니라 '사라졌다'가 된다.
+   */
+  bits: THREE.Group;
   stain: THREE.Mesh;
   /**
    * 얼룩을 축마다 다르게 늘이는 비율.
@@ -724,8 +741,8 @@ interface Gore {
    * 둔다 — 튄 방향이 있는 것처럼 보인다.
    */
   stainAspect: { x: number; z: number };
-  /** 터져 나온 것들. 다 퍼졌을 때의 크기를 각자 들고 있다. */
-  bits: { node: THREE.Object3D; size: THREE.Vector3 }[];
+  /** 터져 나온 것 하나하나. 다 퍼졌을 때의 크기를 각자 들고 있다. */
+  pieces: { node: THREE.Object3D; size: THREE.Vector3 }[];
 }
 
 /** 짜부러질 때 드러날 것들을 미리 만들어 숨겨 둔다. */
@@ -749,7 +766,9 @@ function buildGore(): Gore {
   stain.renderOrder = -1; // 몸보다 먼저
   spin.add(stain);
 
-  const bits: Gore['bits'] = [];
+  const bits = new THREE.Group();
+  group.add(bits);
+  const pieces: Gore['pieces'] = [];
 
   // 내장: 몸 밑에서 좌우로 밀려 나온 덩어리. 납작하게 눌려 있다.
   for (let i = 0; i < 7; i += 1) {
@@ -764,8 +783,8 @@ function buildGore(): Gore {
     // 축마다 비율을 따로 준다. 구를 그대로 눌러 놓으면 만두처럼 보인다 —
     // 밀려 나온 것은 눌린 쪽으로 퍼지고 아주 납작하다.
     const r = ROACH_LENGTH * (0.07 + Math.random() * 0.07);
-    group.add(blob);
-    bits.push({
+    bits.add(blob);
+    pieces.push({
       node: blob,
       size: new THREE.Vector3(r * (0.8 + Math.random() * 0.9), r * 0.22, r * (0.9 + Math.random())),
     });
@@ -783,17 +802,55 @@ function buildGore(): Gore {
     );
     egg.rotation.y = (Math.random() - 0.5) * 1.6;
     const r = ROACH_LENGTH * 0.042;
-    group.add(egg);
-    bits.push({ node: egg, size: new THREE.Vector3(r * 0.75, r * 0.7, r * 1.7) });
+    bits.add(egg);
+    pieces.push({ node: egg, size: new THREE.Vector3(r * 0.75, r * 0.7, r * 1.7) });
   }
 
   // 다 퍼지기 전에는 점만 하다. 0으로 두면 첫 프레임에 행렬이 퇴화한다.
-  for (const bit of bits) bit.node.scale.setScalar(1e-4);
+  for (const piece of pieces) piece.node.scale.setScalar(1e-4);
 
-  return { group, stain, bits, stainAspect };
+  return { group, bits, stain, pieces, stainAspect };
 }
 
 // ---------------------------------------------------------------------------
+// 세이프 모드의 몸
+//
+// 이 작품을 못 보는 사람이 있다. 벌레 공포는 '좀 참으면 되는' 것이 아니라
+// 보는 순간 방을 나가는 것이고, 포트폴리오로 보여 줄 자리에서 그 사람에게
+// 보여 줄 다른 버전이 없으면 그냥 못 보여 주는 작품이 된다.
+//
+// 그래서 행동은 한 줄도 바꾸지 않고 겉모습만 바꾼다. 관에서 기어 나오고,
+// 벽을 타고, 짜부러지고, 활강하는 것까지 전부 그대로 돈다 — 보행도 면
+// 그래프도 스텐실도 물리도 그 자리에 있다. 다만 그걸 하는 것이 먼지뭉치다.
+//
+// 다리와 더듬이는 지운다. 그 둘이 벌레를 벌레로 만들고, 남겨 두면 세이프가
+// 아니다. 대신 몸통의 걸음 흔들림은 그대로 타므로 '기어간다'는 읽힌다.
+// ---------------------------------------------------------------------------
+
+/** 먼지뭉치. 바닥에서 굴러다니는 그것 말이다. */
+const fluff = new THREE.MeshStandardMaterial({ color: 0x9a948c, roughness: 1 });
+
+function buildSafeLook(): THREE.Group {
+  const group = new THREE.Group();
+  group.visible = false;
+
+  // 덩어리 넷을 어긋나게 겹친다. 하나면 공이고, 겹쳐야 뭉치가 된다.
+  // 아랫면이 바닥을 파고들지 않게 '중심 y − 세로 반지름'을 0.02로 맞춘다.
+  const lumps = [
+    { x: 0, y: 0.3, z: -0.05, sx: 0.38, sy: 0.28, sz: 0.5 },
+    { x: 0.13, y: 0.24, z: 0.2, sx: 0.24, sy: 0.22, sz: 0.26 },
+    { x: -0.15, y: 0.25, z: 0.12, sx: 0.22, sy: 0.23, sz: 0.24 },
+    { x: 0.04, y: 0.26, z: -0.4, sx: 0.26, sy: 0.24, sz: 0.28 },
+  ];
+  for (const lump of lumps) {
+    const mesh = new THREE.Mesh(sphereGeometry(1, 10, 8), fluff);
+    mesh.position.set(lump.x, lump.y, lump.z);
+    mesh.scale.set(lump.sx, lump.sy, lump.sz);
+    group.add(mesh);
+  }
+
+  return group;
+}
 
 export function makeRoach(): Roach {
 
@@ -817,8 +874,27 @@ export function makeRoach(): Roach {
   const { body, elytra, hindwings } = buildBody(shell, wingShell, limb, eye, hindwing);
   model.add(body);
 
+  // ── 세이프 모드로 갈아입을 수 있게 ──
+  //
+  // 벌레로 보이게 하는 것들을 한 그룹에 몰아넣는다. 하나하나 켜고 끄면
+  // 날개처럼 자기 visible을 따로 쓰는 것들과 엉킨다.
+  //
+  // 몸통 그룹 자체는 숨기지 않는다. 걸음에 따라 흔들리는 게 그 그룹이고,
+  // 무해한 몸도 그 흔들림을 그대로 타야 '기어간다'로 읽힌다.
+  const bugLook = new THREE.Group();
+  while (body.children.length > 0) bugLook.add(body.children[0]);
+  body.add(bugLook);
+
+  const safeLook = buildSafeLook();
+  body.add(safeLook);
+
+  // 다리는 몸통이 아니라 model에 달린다(고관절까지 흔들면 발 자국 계산이
+  // 어긋난다). 그래서 따로 묶는다.
+  const legLook = new THREE.Group();
+  model.add(legLook);
+
   const antennae = [buildAntenna(limb, 1), buildAntenna(limb, -1)];
-  for (const antenna of antennae) body.add(antenna.segments[0]);
+  for (const antenna of antennae) bugLook.add(antenna.segments[0]);
 
   const legs: Leg[] = [];
 
@@ -827,7 +903,7 @@ export function makeRoach(): Roach {
       const hip = new THREE.Group();
       const hipX = side * 0.13;
       hip.position.set(hipX, HIP_Y, spec.z);
-      model.add(hip);
+      legLook.add(hip);
 
       const femur = new THREE.Group();
       hip.add(femur);
@@ -1446,8 +1522,8 @@ export function makeRoach(): Roach {
     // 로컬 y가 땅의 세로다 — z를 건드려도 아무 일도 일어나지 않는다.
     const spread = 0.3 + 0.7 * g;
     gore.stain.scale.set(gore.stainAspect.x * spread, gore.stainAspect.z * spread, 1);
-    for (const bit of gore.bits) {
-      bit.node.scale.set(bit.size.x * g, bit.size.y * g, bit.size.z * g);
+    for (const piece of gore.pieces) {
+      piece.node.scale.set(piece.size.x * g, piece.size.y * g, piece.size.z * g);
     }
 
     // ── 경련 ──
@@ -1736,6 +1812,13 @@ export function makeRoach(): Roach {
       // 것은 반드시 이 그룹이어야 한다.
       gore.group.visible = true;
       // 발 자국은 이제 쓰이지 않는다. 다리는 IK 대신 눌린 자세로 굳는다.
+    },
+    setSafe(on) {
+      bugLook.visible = !on;
+      legLook.visible = !on;
+      safeLook.visible = on;
+      // 터져 나오는 것들만 끈다. 바닥 자국은 먼지 얼룩으로 남겨 둔다.
+      gore.bits.visible = !on;
     },
     glide() {
       if (state === 'squashed' || state === 'glide') return;

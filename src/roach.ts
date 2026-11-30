@@ -113,6 +113,20 @@ const shell = new THREE.MeshStandardMaterial({ color: 0x3a2416, roughness: 0.3 }
 const wingShell = new THREE.MeshStandardMaterial({ color: 0x2b190d, roughness: 0.22 });
 const limb = new THREE.MeshStandardMaterial({ color: 0x241509, roughness: 0.6 });
 const eye = new THREE.MeshStandardMaterial({ color: 0x0b0806, roughness: 0.15 });
+/**
+ * 뒷날개. 비치는 얇은 막이다.
+ *
+ * 불투명하게 두면 날개가 아니라 판자 두 장이 된다. 바퀴가 나는 걸 본 사람이
+ * 기억하는 건 그 비치는 부채다.
+ */
+const hindwing = new THREE.MeshStandardMaterial({
+  color: 0xc9a98a,
+  roughness: 0.4,
+  transparent: true,
+  opacity: 0.45,
+  side: THREE.DoubleSide,
+  depthWrite: false,
+});
 
 const clamp = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v);
 const rand = (lo: number, hi: number): number => lo + Math.random() * (hi - lo);
@@ -210,8 +224,19 @@ export interface Roach {
   hold(): void;
   /** 지금 잡혀 있는지. 떨어지는 동안에도 참이다 — 버둥대는 건 그대로다. */
   isHeld(): boolean;
-  /** 땅에 닿았다. 놀란 채로 다시 걷기 시작한다. */
+  /** 땅에 닿았다. 놀란 채로 다시 걷기 시작한다. 날개도 접는다. */
   land(): void;
+
+  /**
+   * 날개를 펴고 활강한다. 어디로 어떻게 날지는 밖에서 정한다.
+   *
+   * 바퀴는 날아오르지 못한다 — 높은 데서 뛰어내려 미끄러져 내려올 뿐이다.
+   */
+  glide(): void;
+  /** 지금 활강 중인지. */
+  isGliding(): boolean;
+  /** 지금 놀라 있는지. 높은 데서 놀란 놈이 날지 말지를 밖에서 가른다. */
+  isStartled(): boolean;
   /**
    * 이 자리를 피해 간다. 같은 면 위의 다른 바퀴를 넘겨주면 서로 비킨다.
    * 한 프레임짜리 밀침이라 매 프레임 다시 불러야 한다.
@@ -394,12 +419,21 @@ function buildAntenna(material: THREE.Material, side: number): Antenna {
   return { segments, side };
 }
 
+interface BuiltBody {
+  body: THREE.Group;
+  /** 딱지날개의 경첩. 날 때 바깥으로 들린다. */
+  elytra: THREE.Group[];
+  /** 뒷날개의 경첩. 날 때만 보이고, 여기서 퍼덕인다. */
+  hindwings: THREE.Group[];
+}
+
 function buildBody(
   material: THREE.Material,
   wingMaterial: THREE.Material,
   legMaterial: THREE.Material,
   eyeMaterial: THREE.Material,
-): THREE.Group {
+  hindwingMaterial: THREE.Material,
+): BuiltBody {
   const body = new THREE.Group();
 
   // 바퀴벌레는 아주 납작하다. 그리고 몸 아랫면이 바닥(y=0)을 파고들면 안 된다.
@@ -446,15 +480,43 @@ function buildBody(
   // 딱지날개 한 쌍. 등을 덮는 얇은 판 두 장이 가운데서 겹친다.
   // 위에서 본 바퀴벌레의 인상은 앞가슴판 방패와 이 가운데 이음선, 둘이 거의
   // 전부다. 바깥쪽을 살짝 떨구면 등이 둥글게 말린 느낌이 난다.
+  //
+  // 판을 몸에 바로 붙이지 않고 경첩 그룹에 담는다. 날 때 가운데 이음선을
+  // 축으로 들어 올려야 하는데, 판 자체를 돌리면 제 중심을 축으로 돌아서
+  // 등을 파고든다.
+  const elytra: THREE.Group[] = [];
+  const hindwings: THREE.Group[] = [];
+
   for (const side of [1, -1]) {
+    const hinge = new THREE.Group();
+    hinge.position.set(0, 0.175, -0.13); // 등 가운데 이음선
+    hinge.rotation.z = -side * 0.12; // 바깥 가장자리를 아래로
+    body.add(hinge);
+
     const wing = new THREE.Mesh(sphereGeometry(0.3, 16, 12), wingMaterial);
     wing.scale.set(0.567, 0.05, 1.17); // 반폭 0.17, 두께 0.015, 반길이 0.35
-    wing.position.set(side * 0.055, 0.175, -0.13); // 가운데서 겹치도록 안쪽으로
-    wing.rotation.z = -side * 0.12; // 바깥 가장자리를 아래로
-    body.add(wing);
+    wing.position.x = side * 0.055; // 가운데서 겹치도록 안쪽으로
+    hinge.add(wing);
+    elytra.push(hinge);
+
+    // 뒷날개. 평소에는 딱지날개 밑에 접혀 있어 보이지 않고, 날 때만 펴진다.
+    // 실제로 바퀴를 날게 하는 건 이쪽이고, 딱지날개는 덮개일 뿐이다.
+    //
+    // 몸보다 길고 넓은 부채다. 이게 작으면 '날개를 폈다'가 아니라 '등이
+    // 벌어졌다'로 보인다.
+    const fanHinge = new THREE.Group();
+    fanHinge.position.set(0, 0.16, -0.16);
+    fanHinge.visible = false;
+    body.add(fanHinge);
+
+    const fan = new THREE.Mesh(sphereGeometry(0.3, 12, 8), hindwingMaterial);
+    fan.scale.set(1.5, 0.012, 0.95);
+    fan.position.set(side * 0.45, 0, -0.05);
+    fanHinge.add(fan);
+    hindwings.push(fanHinge);
   }
 
-  return body;
+  return { body, elytra, hindwings };
 }
 
 /**
@@ -752,7 +814,7 @@ export function makeRoach(): Roach {
 
   // 몸통만 따로 쥐고 있는다. 걸을 때 이 그룹만 흔들 것이다 — 고관절까지 같이
   // 흔들면 발 자국을 몸 공간으로 되돌리는 계산이 어긋난다.
-  const body = buildBody(shell, wingShell, limb, eye);
+  const { body, elytra, hindwings } = buildBody(shell, wingShell, limb, eye, hindwing);
   model.add(body);
 
   const antennae = [buildAntenna(limb, 1), buildAntenna(limb, -1)];
@@ -843,7 +905,7 @@ export function makeRoach(): Roach {
   // 돌아다니다가, 위협이 다가오면 '얼어붙고', 그 다음 '튄다'.
   // 얼어붙는 단계가 핵심이다. 바로 도망가게 하면 그냥 빠른 물체로 보이는데,
   // 0.2초쯤 완전히 멎었다가 터지듯 달리면 그제서야 벌레처럼 보인다.
-  type State = 'wander' | 'startle' | 'flee' | 'groom' | 'squashed' | 'held';
+  type State = 'wander' | 'startle' | 'flee' | 'groom' | 'squashed' | 'held' | 'glide';
   let state: State = 'wander';
   /** 지금 상태가 끝날 때까지 남은 시간. */
   let stateTimer = 0;
@@ -901,6 +963,8 @@ export function makeRoach(): Roach {
   let twitchT = 0;
   /** 손에 잡힌 뒤 흐른 시간(초). 발버둥이 이걸로 돈다. */
   let heldT = 0;
+  /** 날기 시작한 뒤 흐른 시간(초). 날개가 펴지고 퍼덕이는 주기가 이걸로 돈다. */
+  let glideT = 0;
 
   const angles: JointAngles = { femurAngle: 0, kneeAngle: 0 };
 
@@ -1201,6 +1265,79 @@ export function makeRoach(): Roach {
     if (distance < SCARE_RADIUS && approach > SCARE_APPROACH) scare(threat.x, threat.z);
   }
 
+  /** 날개를 접어 평소 자세로 되돌린다. */
+  function closeWings(): void {
+    elytra.forEach((hinge, i) => {
+      hinge.rotation.set(0, 0, (i === 0 ? 1 : -1) * -0.12);
+    });
+    for (const hinge of hindwings) {
+      hinge.visible = false;
+      hinge.rotation.set(0, 0, 0);
+    }
+  }
+
+  /**
+   * 활강하는 자세.
+   *
+   * 바퀴는 날아오르지 못한다. 높은 데서 뛰어내려 미끄러져 내려올 뿐이고,
+   * 그래서 자세도 '나는 것'이 아니라 '버티는 것'에 가깝다 — 몸은 수평으로
+   * 펴고, 다리는 뒤로 접어 붙이고, 더듬이는 바람에 눕는다. 다리를 벌리고
+   * 있으면 나는 게 아니라 떨어지는 것으로 보인다.
+   *
+   * 진행 방향으로 몸을 돌리는 건 여기서 하지 않는다. 그건 날아가는 경로를
+   * 아는 쪽(main.ts)의 일이다.
+   */
+  function poseGlide(dt: number): void {
+    glideT += dt;
+
+    model.scale.setScalar(ROACH_LENGTH);
+    model.position.set(0, 0, 0);
+    model.rotation.set(0, 0, 0);
+    body.position.y = 0;
+    body.rotation.set(Math.sin(glideT * 9) * 0.05, 0, Math.sin(glideT * 7) * 0.08);
+
+    // 한 프레임에 활짝 펴지면 날개가 '나타난' 것으로 보인다. 0.12초에 걸쳐 편다.
+    const open = Math.min(1, glideT / 0.12);
+    // 퍼덕임은 초당 아홉 번쯤. 실제 바퀴는 더 빠르지만, 그보다 빠르면
+    // 프레임에 걸려 오히려 멎은 것처럼 보인다.
+    const beat = Math.sin(glideT * 55);
+
+    elytra.forEach((hinge, i) => {
+      const side = i === 0 ? 1 : -1;
+      hinge.rotation.z = side * (open * 1.25 - 0.12);
+    });
+    hindwings.forEach((hinge, i) => {
+      const side = i === 0 ? 1 : -1;
+      hinge.visible = true;
+      hinge.scale.setScalar(Math.max(0.02, open));
+      hinge.rotation.z = side * (0.1 + beat * 0.45) * open;
+      hinge.rotation.x = beat * 0.2;
+    });
+
+    legs.forEach((leg, i) => {
+      const flutter = Math.sin(glideT * 13 + i) * 0.08;
+      leg.hip.rotation.y = leg.restYaw * 0.4 + leg.side * 0.1;
+      leg.femur.rotation.z = 0.55 + flutter;
+      leg.knee.rotation.z = -1.5 + flutter;
+      leg.tarsus.rotation.z = 0.5;
+    });
+
+    for (const antenna of antennae) {
+      antenna.segments.forEach((segment, i) => {
+        const t = glideT * (6 + i * 2) + antenna.side * 1.3 + i;
+        if (i === 0) {
+          // 걷는 쪽과 같은 약속이다 — 오른쪽은 -각, 왼쪽은 π+각.
+          const spread = 0.35 + Math.sin(t) * 0.12;
+          segment.rotation.y = antenna.side > 0 ? -spread : Math.PI + spread;
+          segment.rotation.z = 0.15 + Math.sin(t * 1.2) * 0.12;
+        } else {
+          segment.rotation.y = Math.sin(t) * 0.15;
+          segment.rotation.z = -0.1 + Math.sin(t * 1.1) * 0.12;
+        }
+      });
+    }
+  }
+
   /**
    * 손에 잡힌 자세.
    *
@@ -1344,6 +1481,13 @@ export function makeRoach(): Roach {
 
     if (state === 'held') {
       poseHeld(dt);
+      avoidX = 0;
+      avoidZ = 0;
+      return;
+    }
+
+    if (state === 'glide') {
+      poseGlide(dt);
       avoidX = 0;
       avoidZ = 0;
       return;
@@ -1593,6 +1737,20 @@ export function makeRoach(): Roach {
       gore.group.visible = true;
       // 발 자국은 이제 쓰이지 않는다. 다리는 IK 대신 눌린 자세로 굳는다.
     },
+    glide() {
+      if (state === 'squashed' || state === 'glide') return;
+      state = 'glide';
+      glideT = 0;
+      speed = 0;
+      targetSpeed = 0;
+      turnRate = 0;
+    },
+    isGliding() {
+      return state === 'glide';
+    },
+    isStartled() {
+      return state === 'startle' || state === 'flee';
+    },
     hold() {
       if (state === 'squashed' || state === 'held') return;
       state = 'held';
@@ -1605,17 +1763,18 @@ export function makeRoach(): Roach {
       return state === 'held';
     },
     land() {
-      if (state !== 'held') return;
+      if (state !== 'held' && state !== 'glide') return;
       state = 'wander';
       model.rotation.set(0, 0, 0);
       model.position.set(0, 0, 0);
       body.rotation.set(0, 0, 0);
+      closeWings();
       plantAll();
       // 떨어진 자리에서 가만히 있을 리가 없다. 놀란 채로 시작한다.
       scare(root.position.x, root.position.z + 0.2);
     },
     revive() {
-      if (state !== 'squashed' && state !== 'held') return;
+      if (state !== 'squashed' && state !== 'held' && state !== 'glide') return;
       state = 'wander';
       squashT = 0;
       gore.group.visible = false;
@@ -1624,6 +1783,7 @@ export function makeRoach(): Roach {
       model.position.set(0, 0, 0);
       body.position.y = 0;
       body.rotation.set(0, 0, 0);
+      closeWings();
       plantAll();
     },
     isSquashed() {

@@ -1881,6 +1881,8 @@ interface RoachUnit {
   flying: boolean;
   /** 그동안의 속도(월드, m/s). flying이 false면 뜻이 없다. */
   flight: THREE.Vector3;
+  /** 직전 프레임에 놀라 있었는지. 놀라는 '순간'에만 날지 말지를 가린다. */
+  wasStartled: boolean;
 }
 
 /** 몇 마리나 둘지. 드로우콜을 재 보려고 올려 둔 값이기도 하다. */
@@ -1923,6 +1925,7 @@ for (let i = 0; i < ROACH_COUNT; i += 1) {
     heldBy: null,
     flying: false,
     flight: new THREE.Vector3(),
+    wasStartled: false,
   });
 
   // 두 벌 모두 배칭에 넘긴다. 안쪽은 재질이 달라 따로 묶인다.
@@ -2280,6 +2283,12 @@ function dropRoach(unit: RoachUnit, velocity: THREE.Vector3): void {
   unit.flying = true;
   unit.flight.copy(velocity);
   if (unit.flight.length() > THROW_SPEED_MAX) unit.flight.setLength(THROW_SPEED_MAX);
+
+  // 높은 데서 놓으면 날개를 편다. 떨어지는 대신 미끄러져 간다 — 손에서
+  // 놓아 준 것이 그대로 날아가는 게 이 작품에서 제일 고약한 그림이다.
+  unit.roach.root.getWorldPosition(roachWorld);
+  if (roachWorld.y > GLIDE_MIN_HEIGHT) unit.roach.glide();
+
   log(`${units.indexOf(unit)}번을 놓았다 (${unit.flight.length().toFixed(1)}m/s)`);
 }
 
@@ -2718,6 +2727,71 @@ function hugTube(root: THREE.Object3D): void {
   root.quaternion.premultiply(tubeRoll);
 }
 
+// ---------------------------------------------------------------------------
+// 날기
+//
+// 바퀴는 새처럼 날아오르지 못한다. 높은 데서 뛰어내려 미끄러져 내려올 뿐이다.
+// 그런데 사람이 비명을 지르는 건 바로 그 장면이다 — 벽 위쪽이나 천장에 붙어
+// 있던 것이, 쫓으니까, 이쪽으로 내려온다.
+//
+// 그래서 조건을 그 장면에 맞춘다. 높은 데 있을 때, 놀라는 순간에만.
+// 아무 때나 날면 무서운 게 아니라 그냥 벌레가 둥둥 떠다니는 것이 된다.
+// ---------------------------------------------------------------------------
+/** 이보다 높은 데서 놀라야 난다(m). 바닥에 있던 놈은 그냥 달아난다. */
+const GLIDE_MIN_HEIGHT = 0.9;
+/** 그 조건에서 날 확률. 늘 날면 패턴이 읽히고, 드물면 못 보고 지나간다. */
+const GLIDE_CHANCE = 0.45;
+/** 뛰어내릴 때의 수평 속력(m/s). */
+const GLIDE_SPEED = 1.3;
+/** 활강이 수렴하는 가라앉는 속도(m/s). 음수가 아래다. */
+const GLIDE_SINK = -0.55;
+/** 활강 중 앞으로 가던 힘이 먹히는 비율(1/초). */
+const GLIDE_DRAG = 0.35;
+
+const glideDir = new THREE.Vector3();
+const glideNormal = new THREE.Vector3();
+const glideRight = new THREE.Vector3();
+const glideBasis = new THREE.Matrix4();
+const glideQuat = new THREE.Quaternion();
+
+/** 딛던 면에서 뛰어내린다. */
+function launchGlide(unit: RoachUnit): void {
+  const root = unit.roach.root;
+  root.getWorldDirection(glideDir); // 바퀴의 머리 방향(로컬 +Z)
+  unit.surface.node.getWorldQuaternion(glideQuat);
+  glideNormal.set(0, 1, 0).applyQuaternion(glideQuat);
+
+  // 딛던 면에서 떨어져 나오는 성분을 섞고 수평으로 눕힌다. 벽에 붙어 아래를
+  // 보고 있던 놈이 보던 쪽 그대로 날면 벽을 긁으며 떨어질 뿐이다.
+  glideDir.addScaledVector(glideNormal, 0.6);
+  glideDir.y = 0;
+  if (glideDir.lengthSq() < 1e-4) glideDir.copy(glideNormal).setY(0);
+  if (glideDir.lengthSq() < 1e-4) glideDir.set(0, 0, 1);
+  glideDir.normalize();
+
+  unit.flying = true;
+  unit.flight.copy(glideDir).multiplyScalar(GLIDE_SPEED);
+  unit.flight.y = -0.15;
+  unit.roach.glide();
+  log(`${units.indexOf(unit)}번이 날았다`);
+}
+
+/** 활강 중에는 가는 쪽으로 몸을 돌린다. 옆으로 날면 그냥 던져진 것이다. */
+function faceFlight(unit: RoachUnit): void {
+  glideDir.copy(unit.flight);
+  glideDir.y = 0;
+  if (glideDir.lengthSq() < 1e-4) return;
+  glideDir.normalize();
+
+  // 로컬 +Y가 등, +Z가 머리. 오른손 좌표계라 X = Y × Z.
+  glideRight.crossVectors(WORLD_UP, glideDir).normalize();
+  glideBasis.makeBasis(glideRight, WORLD_UP, glideDir);
+  glideQuat.setFromRotationMatrix(glideBasis);
+
+  unit.surface.node.getWorldQuaternion(parentQuat);
+  unit.roach.root.quaternion.copy(parentQuat.invert()).multiply(glideQuat);
+}
+
 const viewerPosition = new THREE.Vector3();
 /** 자르는 평면이 놓일 자리(월드). 포털이 아니라 벽 위다. */
 const portalPlanePoint = new THREE.Vector3();
@@ -2931,8 +3005,18 @@ function stepFrame(time: DOMHighResTimeStamp, frame?: XRFrame): void {
       unit.roach.update(dt, 1, null);
 
       unit.roach.root.getWorldPosition(flightFrom);
-      unit.flight.y -= FALL_GRAVITY * dt;
-      unit.flight.multiplyScalar(Math.max(0, 1 - FLIGHT_DRAG * dt));
+      if (unit.roach.isGliding()) {
+        // 날아오르지는 못한다. 가라앉는 속도가 정해진 값으로 수렴하고,
+        // 앞으로 가던 힘은 천천히 먹힌다 — 그게 활강이다.
+        unit.flight.y += (GLIDE_SINK - unit.flight.y) * Math.min(1, dt * 2.5);
+        const keep = Math.max(0, 1 - GLIDE_DRAG * dt);
+        unit.flight.x *= keep;
+        unit.flight.z *= keep;
+        faceFlight(unit);
+      } else {
+        unit.flight.y -= FALL_GRAVITY * dt;
+        unit.flight.multiplyScalar(Math.max(0, 1 - FLIGHT_DRAG * dt));
+      }
       flightTo.copy(flightFrom).addScaledVector(unit.flight, dt);
 
       const landed = findLanding(flightFrom, flightTo, landPoint);
@@ -2944,6 +3028,10 @@ function stepFrame(time: DOMHighResTimeStamp, frame?: XRFrame): void {
         unit.roach.placeOn(landed.node, landPoint.x, landPoint.z, unit.roach.getHeading());
         applySurface(unit);
         unit.roach.land();
+        // land가 놀래킨다. 그 놀람으로 또 날아오르면 벽에서 벽으로 끝없이
+        // 건너뛴다 — 실제로 한 번 던진 놈이 두 번 연달아 날았다. 내려앉은
+        // 놀람은 '이미 놀란 상태'로 쳐서, 진정했다가 다시 놀라야 또 난다.
+        unit.wasStartled = true;
         continue;
       }
 
@@ -2958,6 +3046,7 @@ function stepFrame(time: DOMHighResTimeStamp, frame?: XRFrame): void {
         unit.flying = false;
         unit.roach.land();
         applySurface(unit);
+        unit.wasStartled = true;
       }
       continue;
     }
@@ -3011,6 +3100,23 @@ function stepFrame(time: DOMHighResTimeStamp, frame?: XRFrame): void {
 
       unit.surface = next;
     }
+
+    // ── 높은 데서 놀라면 날개를 편다 ──
+    //
+    // 놀라는 '순간'에만 본다. 매 프레임 주사위를 굴리면 놀란 채로 달리는
+    // 내내 언젠가는 걸려서, 결국 전부 날게 된다.
+    const startled = unit.roach.isStartled();
+    if (startled && !unit.wasStartled) {
+      unit.roach.root.getWorldPosition(roachWorld);
+      if (roachWorld.y > GLIDE_MIN_HEIGHT && Math.random() < GLIDE_CHANCE) {
+        launchGlide(unit);
+        // 내려앉으면 land가 다시 놀래킨다. 그때 또 구르지 않도록 켜 둔 채로
+        // 둔다 — 진정했다가 다시 놀라야 한 번 더 난다.
+        unit.wasStartled = true;
+        continue;
+      }
+    }
+    unit.wasStartled = startled;
   }
 
   updateProps(dt);
@@ -3282,6 +3388,7 @@ Object.assign(window, {
       번호: i,
       쥠: unit.heldBy !== null,
       비행: unit.flying ? +unit.flight.length().toFixed(2) : 0,
+      활강: unit.roach.isGliding(),
       높이: +unit.roach.root.position.y.toFixed(3),
       면: SURFACE_NAMES.get(unit.surface) ?? '?',
     })),
@@ -3301,6 +3408,39 @@ Object.assign(window, {
     fakePinchAt.copy(prop.node.position);
     setFakePinch(fakePinchAt, 0.02, undefined, fakePinchYaw, fakePinchRoll);
     return prop.label;
+  },
+  // 바퀴 한 마리의 그리기 상태를 통째로 들여다본다.
+  peek: (which = 0) => {
+    const root = units[which].roach.root;
+    const out: Record<string, unknown> = {
+      rootVisible: root.visible,
+      rootPos: root.position.toArray().map((c) => +c.toFixed(3)),
+      quat: root.quaternion.toArray().map((c) => +c.toFixed(3)),
+      quatFinite: root.quaternion.toArray().every((c) => Number.isFinite(c)),
+      worldFinite: root.matrixWorld.elements.every((c) => Number.isFinite(c)),
+      parent: SURFACE_NAMES.get(units[which].surface) ?? '?',
+    };
+    let hiddenGroups = 0;
+    root.traverse((node) => {
+      if (node.type === 'Group' && !node.visible) hiddenGroups += 1;
+    });
+    out.숨은그룹 = hiddenGroups;
+    let meshes = 0;
+    let finiteMeshes = 0;
+    root.traverse((node) => {
+      const mesh = node as THREE.Mesh;
+      if (mesh.isMesh !== true) return;
+      meshes += 1;
+      mesh.updateWorldMatrix(true, false);
+      if (mesh.matrixWorld.elements.every((c) => Number.isFinite(c))) finiteMeshes += 1;
+    });
+    out.meshes = `${finiteMeshes}/${meshes} 유한`;
+    const model = root.children.find((c) => c.type === 'Group');
+    if (model !== undefined) {
+      out.modelScale = model.scale.toArray().map((c) => +c.toFixed(4));
+      out.modelPos = model.position.toArray().map((c) => +c.toFixed(4));
+    }
+    return out;
   },
   // 바퀴가 지금 월드 어디인지. 면 로컬만으로는 카메라를 데려갈 수가 없다.
   at: (which = 0) =>

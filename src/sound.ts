@@ -37,12 +37,22 @@ export interface Sounds {
   rip(at: THREE.Vector3): void;
   /** 뭔가 떨어져 닿는 소리. 세기는 0~1. */
   tap(at: THREE.Vector3, strength?: number): void;
+  /**
+   * 한 마리가 지금 내고 있는 기어다니는 소리.
+   *
+   * 매 프레임 부른다. 멎은 놈은 speed 0으로 주면 조용해진다.
+   *
+   * @param index 마리 번호. 자리가 마리마다 하나씩 따로 있다.
+   * @param at 그 놈이 있는 자리(월드)
+   * @param speed 지금 걷는 빠르기(m/s)
+   */
+  rustle(index: number, at: THREE.Vector3, speed: number): void;
   /** 사용자 제스처 안에서 부른다. 이게 없으면 영영 소리가 안 난다. */
   resume(): void;
   setOn(on: boolean): void;
   isOn(): boolean;
   /** [미리보기 전용] 깨어 있는지, 지금 몇 자리가 울리는지. */
-  state(): { 상태: string; 켬: boolean; 울리는중: number };
+  state(): { 상태: string; 켬: boolean; 울리는중: number; 기어다님: number };
 }
 
 /** 한 번에 낼 수 있는 소리의 수. 넘치면 제일 오래된 것을 끊는다. */
@@ -51,6 +61,10 @@ const VOICES = 8;
 const VARIANTS = 3;
 /** 이 거리 안에서는 제 크기로 들린다(m). 밖으로는 거리에 반비례해 준다. */
 const NEAR = 0.3;
+/** 이 빠르기면 기어다니는 소리가 제 크기로 난다(m/s). 최고 속력의 반쯤. */
+const RUSTLE_FULL = 0.25;
+/** 기어다니는 소리의 최대 크기. 한 방 소리보다 한참 작아야 한다. */
+const RUSTLE_GAIN = 0.45;
 /** 이 안에 같은 소리가 또 오면 겹친 것으로 친다(초). */
 const CROWD_WINDOW = 0.07;
 /** 한 번에 이보다 많이 겹치면 나머지는 거른다. */
@@ -219,13 +233,55 @@ function bakeTap(ctx: BaseAudioContext): AudioBuffer {
 }
 
 /**
+ * 기어다니는 소리를 한 판 굽는다. 이어 붙여 끝없이 돌린다.
+ *
+ * 이건 '발소리 하나'가 아니다. 바퀴가 종이상자 위를 지나갈 때 나는 소리는
+ * 또각또각이 아니라 자잘한 긁힘이 쉴 새 없이 이어지는 것이다 — 다리가
+ * 여섯이고 초당 대여섯 걸음이라 사람 귀에는 낱개로 안 들린다. 그래서
+ * 아주 짧은 긁힘을 촘촘하게 깔아 한 판으로 만들고, 그걸 돌린다.
+ *
+ * 이음매가 들리면 안 되므로 끝에서 앞으로 겹쳐 접는다. 그냥 이으면 1.2초마다
+ * 같은 자리에서 '툭'이 나고, 그 순간 소리가 아니라 파일이 된다.
+ */
+function bakeSkitter(ctx: BaseAudioContext): AudioBuffer {
+  const rate = ctx.sampleRate;
+  const length = Math.floor(rate * 1.2);
+  const buffer = ctx.createBuffer(1, length, rate);
+  const data = buffer.getChannelData(0);
+
+  // 긁힘 하나는 1~3ms다. 초당 90개쯤 깔면 낱개로 세어지지 않는다.
+  const ticks = Math.floor(length / rate * 90);
+  for (let t = 0; t < ticks; t += 1) {
+    const at = Math.floor(Math.random() * length);
+    const span = Math.floor(rate * (0.001 + Math.random() * 0.002));
+    const loud = 0.25 + Math.random() * 0.75;
+    for (let i = 0; i < span; i += 1) {
+      data[(at + i) % length] += (Math.random() * 2 - 1) * loud * Math.exp((-i / span) * 3);
+    }
+  }
+  // 마른 소리다. 저음이 남으면 벌레가 아니라 뭔가 굴러가는 것이 된다.
+  highpass(data, 0.72);
+
+  // 이음매 지우기: 끝 40ms를 앞머리에 섞고 그만큼 줄인다.
+  const fold = Math.floor(rate * 0.04);
+  for (let i = 0; i < fold; i += 1) {
+    const k = i / fold;
+    data[i] = data[i] * k + data[length - fold + i] * (1 - k);
+    data[length - fold + i] *= k;
+  }
+
+  normalize(data, 0.5);
+  return buffer;
+}
+
+/**
  * 소리를 낼 수 있게 차린다.
  *
  * @param camera 듣는 귀를 여기 매단다. XR에서는 머리 포즈가 이 카메라에
  *   들어오므로, 머리를 돌리면 소리도 같이 돈다.
  * @param scene 소리가 나는 자리를 여기에 매단다.
  */
-export function makeSounds(camera: THREE.Camera, scene: THREE.Scene): Sounds {
+export function makeSounds(camera: THREE.Camera, scene: THREE.Scene, crawlers: number): Sounds {
   const listener = new THREE.AudioListener();
   camera.add(listener);
 
@@ -248,6 +304,29 @@ export function makeSounds(camera: THREE.Camera, scene: THREE.Scene): Sounds {
     group.add(voice);
     voices.push(voice);
   }
+  // ── 기어다니는 소리: 마리마다 하나씩, 끊지 않고 돌린다 ──
+  //
+  // 한 방 소리와 달리 돌려쓰지 않는다. 여덟 마리가 저마다 다른 자리에서
+  // 저마다 다른 빠르기로 기어다니고 있고, 그게 동시에 다 들려야 한다.
+  // 틀었다 멈췄다 하지도 않는다 — 시작과 끝에서 '틱' 소리가 나고, 그게
+  // 기어다니는 소리보다 크다. 계속 돌리면서 크기만 올렸다 내린다.
+  const skitter = bakeSkitter(ctx);
+  const crawls: THREE.PositionalAudio[] = [];
+  for (let i = 0; i < crawlers; i += 1) {
+    const voice = new THREE.PositionalAudio(listener);
+    voice.setRefDistance(NEAR);
+    voice.setRolloffFactor(1.6);
+    voice.setBuffer(skitter);
+    voice.setLoop(true);
+    voice.setVolume(0);
+    // 마리마다 판의 다른 데서 시작한다. 같은 자리에서 시작하면 여덟이
+    // 한 몸처럼 들린다.
+    voice.offset = Math.random() * skitter.duration;
+    voice.setPlaybackRate(0.9 + Math.random() * 0.2);
+    group.add(voice);
+    crawls.push(voice);
+  }
+
   let next = 0;
   let on = true;
   /** 소리 종류마다 '직전에 언제 몇 개나 겹쳤는지'. 몰리는 걸 재는 데 쓴다. */
@@ -310,13 +389,36 @@ export function makeSounds(camera: THREE.Camera, scene: THREE.Scene): Sounds {
     tap(at, strength = 1) {
       play('tap', kinds.tap, at, THREE.MathUtils.clamp(strength, 0.15, 1));
     },
+    rustle(index, at, speed) {
+      const voice = crawls[index];
+      if (voice === undefined) return;
+      if (!on || ctx.state !== 'running') {
+        if (voice.isPlaying) voice.stop();
+        return;
+      }
+      // 돌리기 시작하는 건 소리가 깨어난 뒤여야 한다. 그 전에 play()를
+      // 부르면 멈춘 시계에서 돌기 시작해 영영 안 들린다.
+      if (!voice.isPlaying) voice.play();
+
+      voice.position.copy(at);
+      voice.updateMatrixWorld(true);
+
+      // 멎은 놈은 조용하다. 빠를수록 커지고 빨라진다 — 크기만 올리면
+      // 가까이 온 것이지 빨리 가는 것이 아니다.
+      const eager = THREE.MathUtils.clamp(speed / RUSTLE_FULL, 0, 1);
+      // 한 번에 바꾸면 '틱' 한다. 50ms에 걸쳐 따라가게 둔다.
+      voice.gain.gain.setTargetAtTime(eager * RUSTLE_GAIN, ctx.currentTime, 0.05);
+      voice.setPlaybackRate(0.8 + eager * 0.7);
+    },
     resume() {
       if (ctx.state === 'running') return;
       void ctx.resume();
     },
     setOn(value) {
       on = value;
-      if (!value) for (const voice of voices) if (voice.isPlaying) voice.stop();
+      if (value) return;
+      for (const voice of voices) if (voice.isPlaying) voice.stop();
+      for (const voice of crawls) if (voice.isPlaying) voice.stop();
     },
     isOn() {
       return on;
@@ -326,6 +428,9 @@ export function makeSounds(camera: THREE.Camera, scene: THREE.Scene): Sounds {
         상태: ctx.state,
         켬: on,
         울리는중: voices.filter((voice) => voice.isPlaying).length,
+        기어다님: +crawls
+          .reduce((sum, voice) => sum + (voice.isPlaying ? voice.getVolume() : 0), 0)
+          .toFixed(2),
       };
     },
   };

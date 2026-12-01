@@ -113,14 +113,6 @@ const camera = new THREE.PerspectiveCamera(
 // 헤드셋 포즈에 덮여 사라지므로, 순전히 맥 브라우저에서 확인하기 위한 것이다.
 camera.position.set(0, 1.3, 0);
 
-// 소리. 듣는 귀는 카메라에 매단다 — 세션에서는 머리 포즈가 이 카메라로
-// 들어오므로, 머리를 돌리면 소리도 같이 돈다. 소리 자체는 사용자가 뭔가
-// 누르기 전에는 나지 않는다(자동재생 정책). 깨우는 건 'AR 시작' 버튼이다.
-const sounds = makeSounds(camera, scene);
-// 세션에 못 들어가는 데서도(데스크톱 미리보기) 아무 데나 한 번 누르면
-// 깨어난다. 소리가 나는지 기기 없이 확인할 길이 이것뿐이다.
-window.addEventListener('pointerdown', () => sounds.resume(), { once: true });
-
 window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
@@ -1921,6 +1913,14 @@ interface RoachUnit {
   flight: THREE.Vector3;
   /** 직전 프레임에 놀라 있었는지. 놀라는 '순간'에만 날지 말지를 가린다. */
   wasStartled: boolean;
+  /**
+   * 직전 프레임까지 이 면에서 걸은 거리(m).
+   *
+   * 기어다니는 소리는 '지금 얼마나 빨리 걷고 있나'로 크기가 정해지는데,
+   * 바퀴는 제 속력을 밖에 알려 주지 않는다. 걸은 거리의 차이를 쓰면
+   * 손에 들려 끌려다니는 것은 세어지지 않는다 — 그건 걸은 게 아니다.
+   */
+  walked: number;
   /** 활강이 휘는 쪽과 세기(-1~1). 뛰어내릴 때 정한다. */
   glideTurn: number;
 }
@@ -1966,6 +1966,7 @@ for (let i = 0; i < ROACH_COUNT; i += 1) {
     heldAlso: null,
     pull: 0,
     pullFrom: 0,
+    walked: 0,
     flying: false,
     flight: new THREE.Vector3(),
     wasStartled: false,
@@ -1976,6 +1977,17 @@ for (let i = 0; i < ROACH_COUNT; i += 1) {
   roachBatch.register(roach.root);
   roachBatch.register(crossing.inside);
 }
+
+// 소리. 듣는 귀는 카메라에 매단다 — 세션에서는 머리 포즈가 이 카메라로
+// 들어오므로, 머리를 돌리면 소리도 같이 돈다. 기어다니는 소리는 마리마다
+// 자리가 하나씩 필요해서, 바퀴를 다 만든 뒤인 여기서 차린다.
+//
+// 소리 자체는 사용자가 뭔가 누르기 전에는 나지 않는다(자동재생 정책).
+// 깨우는 건 'AR 시작' 버튼이다.
+const sounds = makeSounds(camera, scene, ROACH_COUNT);
+// 세션에 못 들어가는 데서도(데스크톱 미리보기) 아무 데나 한 번 누르면
+// 깨어난다. 소리가 나는지 기기 없이 확인할 길이 이것뿐이다.
+window.addEventListener('pointerdown', () => sounds.resume(), { once: true });
 
 // 파이프는 여기서 놓지 않는다. 전에는 데스크톱 미리보기용으로 눈앞 1.3m에
 // 하나 박아 두고 placePortal()을 바로 불렀다. 자리를 사람이 고르던 때라
@@ -2901,6 +2913,32 @@ function throwProp(prop: Prop, velocity: THREE.Vector3): void {
 }
 
 /** 날아가는 물건을 한 프레임 옮긴다. */
+/**
+ * 기어다니는 소리를 마리마다 맞춘다. 매 프레임 부른다.
+ *
+ * 걷는 놈만 낸다. 손에 쥔 것도, 날아가는 것도, 죽은 것도 기어다니지 않는다 —
+ * 쥐고 흔드는 동안 소리가 나면 그건 걷는 게 아니라 끌려다니는 것이다.
+ *
+ * 관 안에서 서성이는 놈들의 소리도 그대로 난다. 이게 이 작품에서 공짜로
+ * 얻는 제일 좋은 한 수다 — 아직 아무것도 안 나왔는데 벽 속에서 뭔가
+ * 긁는 소리가 난다.
+ */
+function updateRustle(dt: number): void {
+  units.forEach((unit, index) => {
+    unit.roach.root.getWorldPosition(roachWorld);
+
+    const walked = unit.roach.walkedSincePlaced();
+    const step = walked - unit.walked;
+    unit.walked = walked;
+
+    const quiet =
+      unit.heldBy !== null || unit.flying || unit.roach.isSquashed() || dt <= 0 || step <= 0;
+    // placeOn이 걸은 거리를 0으로 되돌린다. 그때 음수가 나오는데 그건
+    // 뒷걸음질이 아니라 면을 갈아탄 것이다 — 그 프레임만 조용하면 된다.
+    sounds.rustle(index, roachWorld, quiet ? 0 : step / dt);
+  });
+}
+
 function updateProps(dt: number): void {
   for (const prop of props) {
     if (!prop.node.visible || prop.heldBy !== null || !prop.flying) continue;
@@ -3447,6 +3485,7 @@ function stepFrame(time: DOMHighResTimeStamp, frame?: XRFrame): void {
     unit.wasStartled = startled;
   }
 
+  updateRustle(dt);
   updateProps(dt);
 
   // 포털 평면을 바퀴 쪽에 알려 주고, 두 복사본의 자세를 맞춘다.

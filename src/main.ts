@@ -1121,6 +1121,7 @@ function resetRoaches(): void {
     // 시체가 자국을 끌고 관으로 빨려 들어가지 않게, 판을 새로 깐다.
     // 쥐고 있던 놈도 손에서 놓인다.
     unit.heldBy = null;
+    unit.heldAlso = null;
     unit.flying = false;
     unit.roach.revive();
     unit.pipe = pipe;
@@ -1875,8 +1876,16 @@ interface RoachUnit {
    * 복사본에게도 알려 줘야 한다 — 안 알려 주면 그 바퀴가 통째로 사라진다.
    */
   pipe: Pipe;
-  /** 지금 이 바퀴를 집고 있는 손. 아니면 null. */
+  /** 지금 이 바퀴를 집고 있는 손. 아니면 null. 자세는 이 손이 정한다. */
   heldBy: TrackedHand | null;
+  /**
+   * 같이 쥐고 있는 두 번째 손. 아니면 null.
+   *
+   * 쥔 것을 다른 손으로 받아 쥐려면 한순간 두 손이 같은 놈을 쥐고 있어야
+   * 한다. 손을 하나만 들고 있으면 두 번째 손이 닿는 순간 빼앗거나 튕기는
+   * 둘 중 하나가 되고, 둘 다 저글링이 아니다.
+   */
+  heldAlso: TrackedHand | null;
   /** 손을 떠나 날아가는 중인지. 걷지도 않고 모서리도 넘지 않는다. */
   flying: boolean;
   /** 그동안의 속도(월드, m/s). flying이 false면 뜻이 없다. */
@@ -1925,6 +1934,7 @@ for (let i = 0; i < ROACH_COUNT; i += 1) {
     surface: pipe.corridor,
     pipe,
     heldBy: null,
+    heldAlso: null,
     flying: false,
     flight: new THREE.Vector3(),
     wasStartled: false,
@@ -2266,6 +2276,8 @@ const grabLocal = new THREE.Vector3();
 const roachWorld = new THREE.Vector3();
 /** [미리보기 전용] 가짜 손이 지금 집고 있는 자리. 창구들이 나눠 쓴다. */
 const fakePinchAt = new THREE.Vector3();
+/** [미리보기 전용] 왼손이 집고 있는 자리. 두 손으로 쥐는 걸 시험하려고 둔다. */
+const fakePinchAt2 = new THREE.Vector3();
 /** [미리보기 전용] 가짜 손의 자세. 창구들이 이어서 쓴다. */
 let fakePinchYaw = 0;
 let fakePinchRoll = 0;
@@ -2321,6 +2333,24 @@ function carryRoach(unit: RoachUnit, hand: TrackedHand, point: THREE.Vector3): v
   // 바퀴는 면에 매달려 있다. 월드 자세를 그 면 기준으로 바꿔 넣는다.
   node.getWorldQuaternion(parentQuat);
   unit.roach.root.quaternion.copy(parentQuat.invert()).multiply(handQuat);
+}
+
+/**
+ * 쥔 손이 펴졌다. 떨어뜨릴 것인가, 다른 손에 넘길 것인가.
+ *
+ * 저글링이 되려면 '놓는다'와 '넘긴다'가 같은 동작이어야 한다. 손을 펼 때
+ * 늘 떨어뜨리면 두 손으로 번갈아 쥐는 일이 아예 불가능하다 — 받아 쥔 손이
+ * 이미 붙어 있어도 원래 손을 펴는 순간 바닥으로 간다.
+ */
+function releaseRoach(unit: RoachUnit, velocity: THREE.Vector3): void {
+  if (unit.heldAlso === null) {
+    dropRoach(unit, velocity);
+    return;
+  }
+  // 넘긴다. 날지도, 떨어지지도 않는다 — 아직 쥐여 있다.
+  unit.heldBy = unit.heldAlso;
+  unit.heldAlso = null;
+  log(`${units.indexOf(unit)}번이 다른 손으로 넘어갔다`);
 }
 
 /**
@@ -2441,12 +2471,14 @@ function pinchGapText(hands: TrackedHand[]): string {
 function applyGrabs(hands: TrackedHand[]): void {
   for (const hand of hands) {
     const held = units.find((unit) => unit.heldBy === hand);
+    const second = units.find((unit) => unit.heldAlso === hand);
     const heldProp = props.find((prop) => prop.heldBy === hand);
 
     // 손이 시야에서 사라지면 놓은 것이다. 쥔 채로 얼어붙어 있으면 안 된다.
     if (!hand.tracked) {
       // 손이 사라졌으니 던진 속도도 믿을 수 없다. 그냥 떨어뜨린다.
-      if (held !== undefined) dropRoach(held, ZERO_VELOCITY);
+      if (held !== undefined) releaseRoach(held, ZERO_VELOCITY);
+      if (second !== undefined) second.heldAlso = null;
       if (heldProp !== undefined) throwProp(heldProp, ZERO_VELOCITY);
       continue;
     }
@@ -2456,8 +2488,18 @@ function applyGrabs(hands: TrackedHand[]): void {
     pinchPoint.addVectors(hand.tips[0], hand.tips[1]).multiplyScalar(0.5);
 
     if (held !== undefined) {
-      if (gap > PINCH_OPEN) dropRoach(held, hand.palmVelocity);
+      if (gap > PINCH_OPEN) releaseRoach(held, hand.palmVelocity);
       else carryRoach(held, hand, pinchPoint);
+      continue;
+    }
+
+    // 다른 손이 쥔 놈에 같이 붙어 있다. 자세와 자리는 쥔 손이 정하니
+    // 여기서는 손을 뗐는지만 본다.
+    if (second !== undefined) {
+      if (gap > PINCH_OPEN) {
+        second.heldAlso = null;
+        log(`${units.indexOf(second)}번에서 손을 뗐다`);
+      }
       continue;
     }
 
@@ -2493,8 +2535,11 @@ function applyGrabs(hands: TrackedHand[]): void {
     let shortest = GRAB_RADIUS;
 
     for (const unit of units) {
-      if (unit.heldBy !== null || unit.flying) continue;
       if (unit.roach.isSquashed()) continue;
+      // 다른 손이 쥔 놈도 후보다 — 그게 넘겨받는 길이다. 손은 둘뿐이니
+      // 이미 두 손이 붙은 놈만 건너뛴다.
+      if (unit.heldAlso !== null) continue;
+      if (unit.heldBy === null && unit.flying) continue;
       unit.roach.root.getWorldPosition(roachWorld);
       const distance = roachWorld.distanceTo(pinchPoint);
       if (distance >= shortest) continue;
@@ -2524,6 +2569,14 @@ function applyGrabs(hands: TrackedHand[]): void {
       continue;
     }
     if (caught === undefined) continue;
+
+    // 다른 손이 쥔 놈을 같이 쥐었다. 빼앗지 않는다 — 쥔 손이 펴지는
+    // 순간에 이쪽으로 넘어온다.
+    if (caught.heldBy !== null) {
+      caught.heldAlso = hand;
+      log(`${units.indexOf(caught)}번을 같이 쥐었다`);
+      continue;
+    }
 
     const floor = landingSurface();
     if (caught.surface !== floor) {
@@ -3455,6 +3508,26 @@ Object.assign(window, {
     setFakePinch(fakePinchAt, 0.02, undefined, fakePinchYaw, fakePinchRoll);
     return roachWorld.toArray().map((c) => +c.toFixed(3));
   },
+  // 왼손으로도 집어 본다. 오른손이 쥔 놈에 같이 붙여 보려고 둔 창구다.
+  grab2: (which = 0) => {
+    const unit = units[which];
+    if (unit === undefined) return '그런 바퀴 없음';
+    unit.roach.root.getWorldPosition(roachWorld);
+    fakePinchAt2.copy(roachWorld);
+    setFakePinch(fakePinchAt2, 0.02, undefined, 0, 0, 'left');
+    return roachWorld.toArray().map((c) => +c.toFixed(3));
+  },
+  // 왼손을 옮긴다. 월드 좌표다.
+  carry2: (x: number, y: number, z: number) => {
+    fakePinchAt2.set(x, y, z);
+    setFakePinch(fakePinchAt2, 0.02, undefined, 0, 0, 'left');
+    return [x, y, z];
+  },
+  // 왼손가락을 벌린다.
+  letgo2: () => {
+    setFakePinch(fakePinchAt2, 0.09, undefined, 0, 0, 'left');
+    return '왼손을 놓았다';
+  },
   // 쥔 손을 옮긴다. 월드 좌표다.
   carry: (x: number, y: number, z: number, yaw = 0, roll = 0) => {
     fakePinchAt.set(x, y, z);
@@ -3478,7 +3551,8 @@ Object.assign(window, {
   hands: () =>
     units.map((unit, i) => ({
       번호: i,
-      쥠: unit.heldBy !== null,
+      쥠: unit.heldBy === null ? '-' : unit.heldBy.handedness,
+      같이: unit.heldAlso === null ? '-' : unit.heldAlso.handedness,
       비행: unit.flying ? +unit.flight.length().toFixed(2) : 0,
       활강: unit.roach.isGliding(),
       높이: +unit.roach.root.position.y.toFixed(3),

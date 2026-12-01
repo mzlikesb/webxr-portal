@@ -56,6 +56,10 @@ export function updateFakeHands(
   up.set(0, 1, 0).applyQuaternion(viewerQuaternion);
 
   const left = fakeHands[0];
+  // 창구가 왼손을 쓰고 있으면 건드리지 않는다. 두 손으로 같이 쥐는 걸
+  // 시험하려면 왼손도 집는 자세여야 하는데, 여기서 매 프레임 눈앞으로
+  // 끌어다 놓으면 쥔 것이 눈앞을 보게 돌아가 버린다.
+  if (driven.has('left')) return;
   left.palm
     .copy(viewerPosition)
     .addScaledVector(forward, REACH)
@@ -129,8 +133,10 @@ export function setFakePinch(
   velocity?: THREE.Vector3,
   yaw = 0,
   roll = 0,
+  which: 'left' | 'right' = 'right',
 ): void {
-  const hand = fakeHands[1];
+  const hand = which === 'left' ? fakeHands[0] : fakeHands[1];
+  driven.add(which);
   hand.tracked = true;
   hand.tips[0].copy(point).addScaledVector(PINCH_AXIS, gap / 2);
   hand.tips[1].copy(point).addScaledVector(PINCH_AXIS, -gap / 2);
@@ -152,6 +158,9 @@ export function setFakePinch(
   hand.palmNormal.set(0, -1, 0).applyQuaternion(pinchSpin);
   hand.palmUp.set(0, 0, -1).applyQuaternion(pinchSpin);
 }
+
+/** 창구가 직접 몰고 있는 손. 매 프레임 세우는 일에서 빼 둔다. */
+const driven = new Set<'left' | 'right'>();
 
 /** 집는 두 손가락이 벌어지는 축. 아무 방향이어도 되고, 간격만 뜻이 있다. */
 const PINCH_AXIS = new THREE.Vector3(1, 0, 0);

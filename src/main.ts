@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { makeRoach, ROACH_LENGTH } from './roach';
+import { makeRoach, roachSkins, ROACH_LENGTH } from './roach';
 import type { Roach } from './roach';
 import {
   disablePipePlane,
@@ -4066,6 +4066,48 @@ Object.assign(window, {
               pipe.mouth.z - unit.roach.root.position.z,
             ).toFixed(2),
     };
+  },
+  // 이 바퀴에서 지금 '그려지고 있는' 메시들. 배칭이 보는 것과 같은 기준으로
+  // 조상의 visible까지 따라 올라가 가린다.
+  parts: (which = 0) => {
+    const unit = units[which];
+    if (unit === undefined) return '그런 바퀴 없음';
+    const shown: string[] = [];
+    unit.roach.root.traverse((node) => {
+      const mesh = node as THREE.Mesh;
+      if (mesh.isMesh !== true) return;
+      for (let p: THREE.Object3D | null = mesh.parent; p !== null; p = p.parent) {
+        if (!p.visible) return;
+        if (p === unit.roach.root) break;
+      }
+      const material = mesh.material as THREE.MeshStandardMaterial;
+      shown.push(
+        `#${material.color.getHexString()}${material.transparent ? '~' : ''}` +
+          ` s${mesh.scale.toArray().map((v) => +v.toFixed(2)).join('/')}`,
+      );
+    });
+    const tally = new Map<string, number>();
+    for (const line of shown) tally.set(line, (tally.get(line) ?? 0) + 1);
+    return [...tally].map(([line, n]) => `${n}× ${line}`);
+  },
+  // 껍질 재질을 그 자리에서 만져 본다. 눈으로 맞춰야 하는 값들이다.
+  skin: (what?: string, value?: number, which?: number) => {
+    const all = roachSkins();
+    const skins = which === undefined ? all : [all[which]];
+    if (what !== undefined && value !== undefined) {
+      for (const skin of skins) {
+        (skin as unknown as Record<string, number>)[what] = value;
+        skin.needsUpdate = true;
+      }
+    }
+    return all.map((skin) => ({
+      이름: skin.name,
+      거칠기: +skin.roughness.toFixed(2),
+      막: +skin.clearcoat.toFixed(2),
+      이방성: +skin.anisotropy.toFixed(2),
+      이방성각: +skin.anisotropyRotation.toFixed(2),
+      간섭: +skin.iridescence.toFixed(2),
+    }));
   },
   // 방 빛을 받고 있는지. 숫자를 주면 환경맵 세기를 바꿔 본다.
   light: (strength?: number) => {

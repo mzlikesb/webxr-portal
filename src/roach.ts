@@ -107,11 +107,59 @@ const EDGE_CLIMB_DEPTH = 0.02;
 const IDENTITY = new THREE.Quaternion();
 
 // 바퀴벌레는 반드르르하다. 거친 재질로 두면 플라스틱 장난감처럼 보인다.
-// roughness를 낮춰 directional light의 하이라이트가 또렷하게 맺히게 한다 —
-// 멀리서도 '젖은 듯한 광택'이 먼저 읽힌다.
-const shell = new THREE.MeshStandardMaterial({ color: 0x3a2416, roughness: 0.3 });
-const wingShell = new THREE.MeshStandardMaterial({ color: 0x2b190d, roughness: 0.22 });
+// ── 껍질 ──
+//
+// 이 벌레는 손에 쥐어 눈앞 20cm에서 본다. 그 거리에서 '갈색에 반질반질'은
+// 플라스틱으로 읽힌다. 진짜 키틴이 플라스틱과 다른 지점은 둘이다.
+//
+//   얇은 막   표피는 색소층 위에 투명한 납질 막이 한 겹 덮인 구조다. 그
+//             막에서 빛이 간섭을 일으켜, 보는 각도에 따라 푸르거나 자줏빛이
+//             돈다. 바퀴를 실제로 들여다본 사람이 '기름 같다'고 말하는 게
+//             이것이다. clearcoat(막)와 iridescence(간섭)가 그 두 겹이다.
+//   결        딱지날개에는 앞뒤로 난 미세한 줄이 있다. 그래서 하이라이트가
+//             점으로 맺히지 않고 결을 가로질러 길게 늘어난다(이방성).
+//
+// 셋 다 three의 physical 재질에 이미 있다. 셰이더를 쓰지 않는다 — 쓰면
+// 인스턴싱 묶음과 포털 클리핑을 전부 직접 다시 해야 한다.
+const shell = new THREE.MeshPhysicalMaterial({
+  color: 0x3a2416,
+  // 몸통은 날개보다 거칠다. 같이 반짝이면 등판 전체가 한 장으로 보인다.
+  roughness: 0.5,
+  clearcoat: 0.35,
+  clearcoatRoughness: 0.3,
+  anisotropy: 0.3,
+  iridescence: 0.12,
+  iridescenceIOR: 1.3,
+  iridescenceThicknessRange: [120, 380],
+  envMapIntensity: 0.6,
+});
+const wingShell = new THREE.MeshPhysicalMaterial({
+  color: 0x2b190d,
+  // 처음에 0.24로 뒀더니 환경맵을 거울처럼 비춰서 등판이 구겨진 은박지가
+  // 됐다. 키틴은 반질거리지만 거울은 아니다.
+  roughness: 0.4,
+  clearcoat: 0.6,
+  clearcoatRoughness: 0.18,
+  // 결이 제일 뚜렷한 데가 딱지날개다. 옆에서 보면 하이라이트가 점이 아니라
+  // 몸을 따라 길게 늘어난다.
+  anisotropy: 0.6,
+  // 0.4는 셌다. 막은 각도에 따라 색이 도는 것이라, 세게 주면 4cm짜리
+  // 등판에서 무지개가 난다 — 바퀴는 비눗방울이 아니다. 비스듬히 볼 때만
+  // 살짝 푸른 기가 돌면 된다.
+  iridescence: 0.18,
+  iridescenceIOR: 1.33,
+  iridescenceThicknessRange: [140, 430],
+  // 작고 심하게 휜 면이라 환경맵이 제일 세게 걸린다. 여기만 더 덜어 낸다.
+  envMapIntensity: 0.4,
+});
 const limb = new THREE.MeshStandardMaterial({ color: 0x241509, roughness: 0.6 });
+shell.name = '몸통';
+wingShell.name = '딱지날개';
+
+/** [미리보기 전용] 껍질 재질들. 콘솔에서 값을 만져 보려고 내어 준다. */
+export function roachSkins(): THREE.MeshPhysicalMaterial[] {
+  return [shell, wingShell];
+}
 const eye = new THREE.MeshStandardMaterial({ color: 0x0b0806, roughness: 0.15 });
 /**
  * 뒷날개. 비치는 얇은 막이다.
@@ -551,7 +599,10 @@ function buildBody(
     hinge.rotation.z = -side * 0.12; // 바깥 가장자리를 아래로
     back.add(hinge);
 
-    const wing = new THREE.Mesh(sphereGeometry(0.3, 16, 12), wingMaterial);
+    // 다른 덩어리보다 촘촘하게 쪼갠다. 20:1로 납작하게 눌린 구라 윗면에
+    // 폴리곤이 몇 장 없는데, 거기에 각도마다 색이 도는 막(iridescence)을
+    // 씌우면 면마다 다른 색이 떠서 등판이 누비이불이 된다. 실제로 그랬다.
+    const wing = new THREE.Mesh(sphereGeometry(0.3, 28, 18), wingMaterial);
     wing.scale.set(0.567, 0.05, 1.17); // 반폭 0.17, 두께 0.015, 반길이 0.35
     wing.position.x = side * 0.055; // 가운데서 겹치도록 안쪽으로
     hinge.add(wing);

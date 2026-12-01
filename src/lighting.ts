@@ -1,6 +1,5 @@
 import * as THREE from 'three';
 import { XREstimatedLight } from 'three/addons/webxr/XREstimatedLight.js';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
 // ---------------------------------------------------------------------------
 // 방의 빛
@@ -51,6 +50,49 @@ const ENV_INTENSITY = 0.45;
  */
 const LIVE_ENV_INTENSITY = 0.7;
 
+/**
+ * 구워 쓸 방. 위가 밝고 아래가 어두운 돔 하나다.
+ *
+ * three가 주는 RoomEnvironment를 먼저 썼는데 못 쓴다. 그건 제품 사진용
+ * 세트다 — 사방에 하얀 소프트박스가 떠 있어서, 딱지날개처럼 매끈하고 작고
+ * 심하게 휜 면이 그걸 그대로 비춘다. 실제로 등판이 구겨진 은박지가 됐다.
+ * 재질 값을 아무리 내려도 안 바뀌었고, 환경맵을 끄니 사라졌다.
+ *
+ * 방에는 소프트박스가 없다. 천장이 밝고 바닥이 어둡고 그사이가 벽이다.
+ * 밝은 점이 없으면 하이라이트가 하얗게 터지지 않고 결만 남는다.
+ */
+function makeRoomDome(): THREE.Scene {
+  const dome = new THREE.Scene();
+
+  const geometry = new THREE.SphereGeometry(8, 24, 16);
+  const position = geometry.getAttribute('position');
+  const color = new THREE.BufferAttribute(new Float32Array(position.count * 3), 3);
+
+  const low = new THREE.Color(0x15161a); // 바닥
+  const mid = new THREE.Color(0x4a4a50); // 벽
+  // 천장을 더 낮춰 잡았다. 0xb9bcc4로 두니 위에서 본 딱지날개가 천장을
+  // 그대로 비춰 하얗게 탔다 — 실제로도 반들거리는 등딱지는 천장을 비추지만,
+  // 그게 색을 다 덮으면 갈색 벌레가 아니라 흰 조각이 된다.
+  const high = new THREE.Color(0x8a8d94); // 천장
+  const tint = new THREE.Color();
+
+  for (let i = 0; i < position.count; i += 1) {
+    const up = position.getY(i) / 8; // -1(아래) ~ 1(위)
+    if (up < 0) tint.copy(low).lerp(mid, up + 1);
+    else tint.copy(mid).lerp(high, up);
+    color.setXYZ(i, tint.r, tint.g, tint.b);
+  }
+  geometry.setAttribute('color', color);
+
+  dome.add(
+    new THREE.Mesh(
+      geometry,
+      new THREE.MeshBasicMaterial({ side: THREE.BackSide, vertexColors: true }),
+    ),
+  );
+  return dome;
+}
+
 export function makeLighting(renderer: THREE.WebGLRenderer, scene: THREE.Scene): Lighting {
   // ── 없을 때 쓰는 것 ──
   //
@@ -63,9 +105,8 @@ export function makeLighting(renderer: THREE.WebGLRenderer, scene: THREE.Scene):
 
   // 구워 두는 실내 환경맵. 한 번만 만든다 — PMREM은 싸지 않다.
   const pmrem = new THREE.PMREMGenerator(renderer);
-  const room = new RoomEnvironment();
+  const room = makeRoomDome();
   const baked = pmrem.fromScene(room, 0.04).texture;
-  room.dispose?.();
   pmrem.dispose();
 
   scene.environment = baked;

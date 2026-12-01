@@ -1116,6 +1116,15 @@ function resetRoaches(): void {
 
   squashed = 0;
 
+  // 뜯겨 나온 동강들을 몸에 돌려 붙인다. 뒤에서부터 지워야 자리가 밀리지
+  // 않는다. 처음부터 바닥에 있던 물건(restore가 null)은 그대로 둔다.
+  for (let i = props.length - 1; i >= 0; i -= 1) {
+    const restore = props[i].restore;
+    if (restore === null) continue;
+    restore();
+    props.splice(i, 1);
+  }
+
   units.forEach((unit, i) => {
     const pipe = pipes[i % pipes.length];
     // 시체가 자국을 끌고 관으로 빨려 들어가지 않게, 판을 새로 깐다.
@@ -1983,9 +1992,17 @@ let safeMode = new URLSearchParams(window.location.search).has('safe');
 
 function applySafeMode(): void {
   for (const unit of units) unit.roach.setSafe(safeMode);
+  // 뜯겨 나온 동강은 몸 밖에 나와 있어서 세이프 모드의 갈아입히기가
+  // 닿지 않는다. 먼지뭉치로 바꿀 모양이 없으니 통째로 치운다.
+  for (const prop of props) {
+    if (prop.restore === null) continue;
+    prop.node.visible = !safeMode;
+  }
 }
 
-applySafeMode();
+// 여기서 부르지 않는다. 바닥의 물건은 아직 만들어지지도 않았고(`props`는
+// 한참 아래다), 그 전에 건드리면 통째로 멎는다 — 실제로 멎었다. ?safe로
+// 시작하는 길은 물건을 깐 뒤에 열어 준다.
 
 // [미리보기 전용] 첫 프레임까지의 기본 시점. 구멍이 뚫리면 aimPreviewCamera가
 // 그 앞으로 데려간다. 세션에서는 헤드셋 포즈가 덮어쓴다.
@@ -2400,16 +2417,59 @@ function pullApart(unit: RoachUnit, point: THREE.Vector3): void {
 
   unit.pull = 1;
 
-  unit.heldBy = null;
+  // 끊어져도 손은 그대로다. 앞동은 처음 쥔 손에, 뒷동은 당긴 손에 남는다 —
+  // 찢은 사람의 두 손에는 각각 뭔가가 들려 있어야 한다. 손에서 저절로
+  // 떨어지면 찢은 게 아니라 터뜨린 게 된다.
+  const puller = unit.heldAlso;
   unit.heldAlso = null;
   unit.roach.tear();
   squashed += 1;
   lastSmash = '뜯김';
-  // 두 동은 그 자리에서 떨어진다. 당긴 손 속도를 실으면 반쪽이 방을
-  // 가로질러 날아가는데, 끊어진 것은 손에서 툭 떨어지는 것이다.
-  unit.flying = true;
-  unit.flight.set(0, 0, 0);
+  handOverHalf(unit, puller);
   log(`${units.indexOf(unit)}번을 뜯었다`);
+}
+
+/** 뜯겨 나온 뒷동이 손에서 떨어질 때 중심이 면에서 뜨는 높이(m). */
+const HALF_REST = 0.008;
+/** 뜯겨 나온 뒷동이 치는 반경(m). 배 하나라 몸길이의 반쯤이다. */
+const HALF_RADIUS = 0.02;
+
+/**
+ * 떨어져 나간 뒷동을 당긴 손에 쥐여 준다.
+ *
+ * 몸에서 떼어 씬에 바로 매단다. 그 뒤로는 바닥의 물건과 똑같이 다룬다 —
+ * 쥐고, 옮기고, 던지고, 떨어져 구른다. 물건 쪽 코드가 이미 그걸 전부
+ * 하고 있어서, 반쪽에만 쓰는 낙하와 착지를 따로 쓸 이유가 없다.
+ *
+ * 다만 이건 때리는 물건이 아니다(crushes = false). 벌레 반쪽이 날아가
+ * 다른 벌레를 죽이는 건 찢은 사람이 기대한 일이 아니다.
+ */
+function handOverHalf(unit: RoachUnit, hand: TrackedHand | null): void {
+  // 떼어내기 전에 지금 자세를 확정한다. 배칭은 프레임 끝에 한 번만 도는데,
+  // 그 행렬로 옮겨 달면 반쪽이 한 프레임 전 자리에서 떨어져 나간다.
+  unit.roach.root.updateMatrixWorld(true);
+  const node = unit.roach.detachBack();
+  // attach는 월드 자세를 지켜 준다. add로 붙이면 몸 로컬 좌표가 그대로
+  // 월드 좌표가 되어, 반쪽이 방 한가운데로 튄다.
+  scene.attach(node);
+
+  const half: Prop = {
+    node,
+    radius: HALF_RADIUS,
+    rest: HALF_REST,
+    label: '반쪽',
+    crushes: false,
+    restore: () => {
+      unit.roach.attachBack();
+    },
+    heldBy: hand,
+    flying: hand === null,
+    sliding: false,
+    flight: new THREE.Vector3(),
+    spin: new THREE.Vector3(),
+    previous: node.position.clone(),
+  };
+  props.push(half);
 }
 
 /**
@@ -2706,11 +2766,16 @@ const PROP_FRICTION = 3.2;
 const PROP_STOP = 0.12;
 
 const props = makeProps();
+
 for (const prop of props) {
   // 바닥이 들어오기 전에는 놓을 자리를 모른다. 그때까지 숨겨 둔다.
   prop.node.visible = false;
   scene.add(prop.node);
 }
+
+// ?safe로 들어온 사람에게는 첫 프레임부터 먼지뭉치여야 한다. 바퀴도 물건도
+// 다 만들어진 지금이 이걸 부를 수 있는 제일 이른 자리다.
+applySafeMode();
 /** 바닥에 깔아 놨는지. 한 번만 한다 — 매 프레임 하면 던져 둔 것이 되돌아간다. */
 let propsPlaced = false;
 
@@ -2782,6 +2847,7 @@ function distanceToSegment(
  * 4cm다 — 점으로 재면 정통으로 맞히고도 그냥 지나간다.
  */
 function crushWith(prop: Prop, from: THREE.Vector3, to: THREE.Vector3): void {
+  if (!prop.crushes) return;
   for (const unit of units) {
     if (unit.roach.isSquashed()) continue;
     // 손안에 있거나 날아가는 중인 놈은 땅에 있는 게 아니다.

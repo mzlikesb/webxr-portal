@@ -221,6 +221,15 @@ export interface Roach {
   tear(): void;
   /** 끊어졌는지. */
   isTorn(): boolean;
+  /**
+   * 떨어져 나간 뒷동을 내어 준다. 씬으로 옮겨 달면 따로 떨어진다.
+   *
+   * 여기서 씬에 붙이지는 않는다 — 어디에 어떻게 매달지는 그걸 받는 쪽이
+   * 안다. 이쪽은 '이제 이건 내 몸이 아니다'만 안다.
+   */
+  detachBack(): THREE.Group;
+  /** 내어 준 뒷동을 제자리에 돌려 붙인다. */
+  attachBack(): void;
   /** 이미 짜부러졌는지. 밖에서 더 건드릴 필요가 없다. */
   isSquashed(): boolean;
   /**
@@ -1103,6 +1112,8 @@ export function makeRoach(): Roach {
   let pullT = 0;
   /** 끊어진 뒤 흐른 시간. 두 동이 벌어지는 게 이걸로 돈다(0~1). */
   let tornT = 0;
+  /** 뒷동을 떼어 내보냈는지. 그 뒤로는 그 그룹을 건드리지 않는다. */
+  let backGone = false;
   /** 날기 시작한 뒤 흐른 시간(초). 날개가 펴지고 퍼덕이는 주기가 이걸로 돈다. */
   let glideT = 0;
 
@@ -1518,7 +1529,7 @@ export function makeRoach(): Roach {
     // 늘어나는 건 조금이고(PULL_STRETCH), 대신 발버둥이 거세진다. 끊어지는
     // 순간이 예고 없이 오면 '왜 터졌지'가 되므로, 당길수록 더 몸부림쳐서
     // 지금 뭔가 한계로 가고 있다는 걸 보여 준다.
-    back.position.z = -pullT * PULL_STRETCH;
+    if (!backGone) back.position.z = -pullT * PULL_STRETCH;
     const fight = 1 + pullT * 0.9;
 
     // 몸통은 따로 비틀지 않는다. 비틀면 잡힌 자리까지 같이 움직여서, 아래에서
@@ -1660,8 +1671,11 @@ export function makeRoach(): Roach {
     body.rotation.set(0, 0, 0);
 
     // 떨어져 나간 반쪽은 끊어진 자리를 축으로 밀려나며 제멋대로 돈다.
-    back.position.z = -(PULL_STRETCH + (TORN_GAP - PULL_STRETCH) * t);
-    back.rotation.set(0.55 * t, -0.3 * t, 0.8 * t);
+    // 내보낸 뒤에는 그쪽이 제 길로 떨어지므로 손대지 않는다.
+    if (!backGone) {
+      back.position.z = -(PULL_STRETCH + (TORN_GAP - PULL_STRETCH) * t);
+      back.rotation.set(0.55 * t, -0.3 * t, 0.8 * t);
+    }
 
     for (const leg of legs) {
       leg.hip.rotation.y = leg.restYaw + leg.side * 0.5 * t;
@@ -1672,6 +1686,21 @@ export function makeRoach(): Roach {
 
     spreadGore(dt);
     twitchLegs(dt);
+  }
+
+  /**
+   * 뒷동을 제자리에 돌려 붙인다.
+   *
+   * 내보낸 쪽은 씬에 매달려 월드 좌표로 떨어지고 있었다. 돌려받을 때는
+   * 그 자리 그대로가 아니라 몸에서의 제자리로 가야 하므로, 자리·자세·
+   * 크기를 전부 되돌린다.
+   */
+  function putBackTogether(): void {
+    backGone = false;
+    bugLook.add(back);
+    back.position.set(0, 0, 0);
+    back.rotation.set(0, 0, 0);
+    back.scale.setScalar(1);
   }
 
   function update(dt: number, speedScale: number, threat: THREE.Vector3 | null): void {
@@ -1975,6 +2004,13 @@ export function makeRoach(): Roach {
     isTorn() {
       return state === 'torn';
     },
+    detachBack() {
+      backGone = true;
+      return back;
+    },
+    attachBack() {
+      putBackTogether();
+    },
     setSafe(on) {
       bugLook.visible = !on;
       legLook.visible = !on;
@@ -1983,7 +2019,9 @@ export function makeRoach(): Roach {
       gore.bits.visible = !on;
     },
     glide() {
-      if (state === 'squashed' || state === 'glide') return;
+      // 끊어진 놈은 날지 않는다. 날개는 뒷동에 달려 있고, 그 동은 이미
+      // 다른 손에 있거나 바닥에 있다.
+      if (state === 'squashed' || state === 'torn' || state === 'glide') return;
       state = 'glide';
       glideT = 0;
       speed = 0;
@@ -2032,8 +2070,7 @@ export function makeRoach(): Roach {
       squashT = 0;
       pullT = 0;
       tornT = 0;
-      back.position.z = 0;
-      back.rotation.set(0, 0, 0);
+      putBackTogether();
       gore.group.visible = false;
       gore.floor.visible = true;
       model.scale.setScalar(ROACH_LENGTH);

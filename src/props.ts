@@ -33,6 +33,20 @@ export interface Prop {
   /** 바닥에 놓였을 때 중심이 면에서 뜨는 높이(m). */
   rest: number;
   label: string;
+  /**
+   * 맞은 바퀴를 짜부러뜨리는가.
+   *
+   * 슬리퍼와 책은 그렇다. 뜯겨 나온 바퀴의 뒷동은 아니다 — 벌레 반쪽이
+   * 날아가 다른 벌레를 죽이는 건 던진 사람이 기대한 일이 아니다.
+   */
+  crushes: boolean;
+  /**
+   * 바퀴에서 떼어낸 조각이면, 제자리에 돌려놓는 길.
+   *
+   * 판을 새로 깔 때 부른다. null이면 처음부터 바닥에 있던 물건이라
+   * 돌려놓을 데가 없다.
+   */
+  restore: (() => void) | null;
   /** 지금 이 물건을 집고 있는 손. 아니면 null. */
   heldBy: TrackedHand | null;
   /** 손을 떠나 날아가는 중인지. */
@@ -58,6 +72,8 @@ function makeProp(label: string, radius: number, rest: number): Prop {
     radius,
     rest,
     label,
+    crushes: true,
+    restore: null,
     heldBy: null,
     flying: false,
     sliding: false,

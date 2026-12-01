@@ -2092,6 +2092,106 @@ handTracker.debug.visible = showHandDots;
 // 세션 안에서는 DOM 로그가 안 보인다. 헤드셋을 쓴 채로 '지금 뭐가 잡혔는지'
 // 볼 길이 이것뿐이다.
 // ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+// 깊이 가림
+//
+// AR에서 제일 센 한 수다. 진짜 의자 다리 뒤로 바퀴가 지나가면 진짜로 가려진다 —
+// 그 순간 '화면에 그려진 것'이 '방에 있는 것'이 된다. 이게 없으면 바퀴는 늘
+// 모든 것 앞에 떠 있고, 사람은 이유를 짚지 못한 채 가짜라고 느낀다.
+//
+// three가 거의 다 해 준다. 세션에 depth-sensing(gpu-optimized)이 열리면
+// 매 프레임 깊이 텍스처를 받아, 화면 전체를 덮는 판 하나를 제일 먼저 그려서
+// 깊이 버퍼에 진짜 방의 깊이를 찍어 둔다. 그다음에 그려지는 것은 전부 그
+// 깊이와 겨룬다.
+//
+// ── 그런데 이 작품에는 그게 독이다 ──
+//
+// 포털은 '진짜 벽 뒤'를 보여 주는 장치다. 깊이로 가리면 벽 뒤에 있는 복도는
+// 전부 벽에 가려 사라진다 — 구멍이 그냥 벽이 된다. 깊이 가림과 포털은 정면으로
+// 부딪힌다.
+//
+// 그래서 구멍 안쪽에서만 깊이를 지운다. 스텐실에 이미 구멍이 찍혀 있으니,
+// 거기만 깊이를 제일 먼 값으로 되돌리는 판을 한 장 끼운다(마스크 뒤, 내용물
+// 앞). 그 안에서는 가림이 없던 것이 되고, 밖에서는 그대로 돈다.
+//
+// 대신 구멍 앞에 진짜 물건이 있어도 구멍 속이 그려진다. 구멍은 '벽이 없는
+// 자리'니까 그 앞의 손은 가려야 맞는데, 지금은 그 한 겹까지는 못 간다.
+// ---------------------------------------------------------------------------
+
+/**
+ * 진짜 물건이 가상 물건을 가리게 할지.
+ *
+ * 기본은 꺼짐이다. 기기에 깊이가 오는지도 아직 모르고(퀘스트의 WebXR
+ * 깊이는 2026년에도 실험 딱지가 붙어 있다), 비싼 기능이라 프레임을 먼저
+ * 보고 켜야 한다. 손바닥 패널에서 켠다.
+ */
+let occlusion = false;
+
+/**
+ * 구멍 안쪽의 깊이를 지우는 판.
+ *
+ * 화면을 가득 덮지만 색은 한 픽셀도 쓰지 않는다. 스텐실이 0이 아닌 자리에만
+ * — 즉 어느 구멍이든 그 안에만 — 깊이를 1.0(제일 멂)으로 적는다.
+ */
+const depthReset = new THREE.Mesh(
+  new THREE.PlaneGeometry(2, 2),
+  new THREE.ShaderMaterial({
+    // 클립 공간에 바로 찍는다. 카메라 행렬을 타지 않으므로 늘 화면 전체다.
+    vertexShader: 'void main() { gl_Position = vec4( position.xy, 0.0, 1.0 ); }',
+    fragmentShader: 'void main() { gl_FragDepth = 1.0; }',
+    colorWrite: false,
+    depthTest: false,
+    depthWrite: true,
+    // three에서 stencilWrite는 '스텐실 상태를 건다'는 뜻이다. 연산은 전부
+    // Keep이라 값은 안 바뀌고, 테스트에만 쓴다.
+    stencilWrite: true,
+    stencilFunc: THREE.NotEqualStencilFunc,
+    stencilRef: 0,
+    stencilFail: THREE.KeepStencilOp,
+    stencilZFail: THREE.KeepStencilOp,
+    stencilZPass: THREE.KeepStencilOp,
+  }),
+);
+depthReset.frustumCulled = false;
+// 마스크(-1) 바로 뒤. 0으로 두면 방에 나와 있는 바퀴와 같은 순서라, 그놈이
+// 먼저 그려진 뒤에 깊이가 지워져서 구멍 앞을 지나가는 바퀴 위로 관 속이
+// 덧그려진다. 마스크와 나머지 사이에 끼워 넣는다.
+depthReset.renderOrder = -0.5;
+depthReset.visible = false;
+scene.add(depthReset);
+
+/** 손바닥 패널에 적을 한 마디. */
+function depthText(): string {
+  if (!depthLive()) return '없음';
+  return occlusion ? '가림' : '받는중';
+}
+
+/** 깊이가 실제로 오고 있는지. 세션과 기기가 둘 다 줘야 한다. */
+function depthLive(): boolean {
+  return renderer.xr.hasDepthSensing();
+}
+
+/**
+ * 가림을 켜고 끈다. 매 프레임 부른다 — three가 깊이 판을 늦게 만든다.
+ */
+function applyOcclusion(): void {
+  const live = depthLive();
+  const on = occlusion && live;
+
+  // three가 만든 깊이 판. 깊이가 오기 시작해야 생긴다.
+  const screen = live ? renderer.xr.getDepthSensingMesh() : null;
+  if (screen !== null) screen.visible = on;
+
+  depthReset.visible = on;
+
+  // 마스크는 구멍 자리를 스텐실에 찍는 판이고, 그 판도 깊이와 겨룬다. 진짜
+  // 벽의 깊이가 찍혀 있으면 벽면과 같은 자리라 픽셀마다 이겼다 졌다 해서
+  // 구멍이 지글거린다. 가림을 켠 동안에는 깊이를 안 본다.
+  for (const pipe of pipes) {
+    (pipe.mask.material as THREE.Material).depthTest = !on;
+  }
+}
+
 /** 패널이 글자를 만들 때 쓰는, 이번 프레임의 손. */
 let panelHands: TrackedHand[] = [];
 
@@ -2226,6 +2326,15 @@ const VIEW_BUTTONS: DebugButton[] = [
       },
     },
     {
+      // 진짜 물건이 가상 물건을 가린다. 비싼 기능이라 기기에서 켜 보고 정한다.
+      label: '깊이',
+      isOn: () => occlusion,
+      press: () => {
+        occlusion = !occlusion;
+        applyOcclusion();
+      },
+    },
+    {
       // 벌레를 못 보는 사람에게 보여 줄 때. 겉모습만 바뀐다.
       label: '안전',
       isOn: () => safeMode,
@@ -2247,12 +2356,12 @@ const debugPanel = makeDebugPanel([
         `${fps.toFixed(0)} fps · 드로우콜 ${cost.calls} · 삼각형 ${cost.triangles}`,
         `평면 ${planeMeshes.size} · 껍데기 ${roomShell.surfaces.length}면` +
           ` · 모서리 ${roomShell.edgeCount}`,
-        `빛 ${lighting.status()}` +
+        `빛 ${lighting.status()} · 깊이 ${depthText()}`,
+        `짜부 ${squashed}마리${lastSmash === '' ? '' : ` (마지막 ${lastSmash})`}` +
           // 집는 기준(3.5cm)은 기기에서 재 본 값이 아니다. 지금 손가락이
           // 얼마나 벌어져 있는지를 띄워 두면, 헤드셋에서 보고 맞출 수 있다.
-          ` · 집기 ${pinchGapText(panelHands)}`,
-        `짜부 ${squashed}마리${lastSmash === '' ? '' : ` (마지막 ${lastSmash})`}` +
-          `${frameFailures > 0 ? ` · 터짐 ${frameFailures}회: ${lastFrameError}` : ''}`,
+          ` · 집기 ${pinchGapText(panelHands)}` +
+          `${frameFailures > 0 ? ` · 터짐 ${frameFailures}회` : ''}`,
       ];
     },
     buttons: VIEW_BUTTONS,
@@ -3673,6 +3782,9 @@ function stepFrame(time: DOMHighResTimeStamp, frame?: XRFrame): void {
       // 한 개도 안 생긴다 — VR에서는 그 쓰레기가 모였다 터질 때 프레임이 튄다.
       panelHands = hands;
       debugPanel.update(hands, viewerPosition);
+      // three는 깊이가 처음 들어온 프레임에야 가림 판을 만든다. 한 번만
+      // 맞춰 두면 그 뒤로 켜지는 것을 놓친다.
+      applyOcclusion();
     } catch (error) {
       panelFailed = true;
       debugPanel.group.visible = false;
@@ -4226,6 +4338,14 @@ Object.assign(window, {
       간섭: +skin.iridescence.toFixed(2),
     }));
   },
+  // 깊이 가림 상태. 기기 밖에서는 늘 '없음'이다.
+  depth: (on?: boolean) => {
+    if (on !== undefined) {
+      occlusion = on;
+      applyOcclusion();
+    }
+    return { 켬: occlusion, 들어옴: depthLive(), 판: depthReset.visible };
+  },
   // 방 빛을 받고 있는지. 숫자를 주면 환경맵 세기를 바꿔 본다.
   light: (strength?: number) => {
     if (strength !== undefined) scene.environmentIntensity = strength;
@@ -4504,7 +4624,16 @@ const SESSION_INIT: XRSessionInit = {
     'hit-test',
     'hand-tracking',
     'light-estimation',
+    // depth-sensing: 진짜 방의 깊이. 있으면 진짜 의자 다리가 가상 바퀴를
+    // 가린다 — AR에서 제일 센 한 수이면서 제일 비싼 한 수다.
+    'depth-sensing',
   ],
+  // 깊이를 어떤 모양으로 받을지. three는 gpu-optimized만 쓴다(텍스처를 그대로
+  // 깊이 버퍼에 쓴다). cpu-optimized로 오면 three 쪽에서 그냥 무시한다.
+  depthSensing: {
+    usagePreference: ['gpu-optimized'],
+    dataFormatPreference: ['luminance-alpha', 'float32'],
+  },
 };
 
 let currentSession: XRSession | null = null;

@@ -1125,6 +1125,7 @@ function resetRoaches(): void {
     restore();
     props.splice(i, 1);
   }
+  halfOf.clear();
 
   units.forEach((unit, i) => {
     const pipe = pipes[i % pipes.length];
@@ -1134,6 +1135,11 @@ function resetRoaches(): void {
     unit.heldAlso = null;
     unit.pull = 0;
     unit.flying = false;
+    unit.dead = 0;
+    unit.gone = -1;
+    unit.walked = 0;
+    // 사라지던 중이었으면 작아진 채로 멎어 있다.
+    unit.roach.root.scale.setScalar(1);
     unit.roach.revive();
     unit.pipe = pipe;
     unit.surface = pipe.corridor;
@@ -1921,6 +1927,10 @@ interface RoachUnit {
    * 손에 들려 끌려다니는 것은 세어지지 않는다 — 그건 걸은 게 아니다.
    */
   walked: number;
+  /** 죽은 뒤 흐른 시간(초). 성하면 0이다. */
+  dead: number;
+  /** 사라지는 중이면 0~1. 아니면 -1. */
+  gone: number;
   /** 활강이 휘는 쪽과 세기(-1~1). 뛰어내릴 때 정한다. */
   glideTurn: number;
 }
@@ -1967,6 +1977,8 @@ for (let i = 0; i < ROACH_COUNT; i += 1) {
     pull: 0,
     pullFrom: 0,
     walked: 0,
+    dead: 0,
+    gone: -1,
     flying: false,
     flight: new THREE.Vector3(),
     wasStartled: false,
@@ -2476,6 +2488,14 @@ const HALF_RADIUS = 0.02;
  * 다만 이건 때리는 물건이 아니다(crushes = false). 벌레 반쪽이 날아가
  * 다른 벌레를 죽이는 건 찢은 사람이 기대한 일이 아니다.
  */
+/**
+ * 뜯겨 나온 동강이 누구 몸에서 나왔는지.
+ *
+ * 그 바퀴를 관으로 돌려보낼 때 동강도 같이 거둬야 한다. 안 거두면 몸은
+ * 멀쩡히 돌아가 있는데 배 하나가 바닥에 남는다.
+ */
+const halfOf = new Map<RoachUnit, Prop>();
+
 function handOverHalf(unit: RoachUnit, hand: TrackedHand | null): void {
   // 떼어내기 전에 지금 자세를 확정한다. 배칭은 프레임 끝에 한 번만 도는데,
   // 그 행렬로 옮겨 달면 반쪽이 한 프레임 전 자리에서 떨어져 나간다.
@@ -2502,6 +2522,7 @@ function handOverHalf(unit: RoachUnit, hand: TrackedHand | null): void {
     previous: node.position.clone(),
   };
   props.push(half);
+  halfOf.set(unit, half);
 }
 
 /**
@@ -2913,6 +2934,118 @@ function throwProp(prop: Prop, velocity: THREE.Vector3): void {
 }
 
 /** 날아가는 물건을 한 프레임 옮긴다. */
+// ---------------------------------------------------------------------------
+// 다시 채우기
+//
+// 여덟 마리를 다 죽이면 방이 비고, 그 뒤로는 아무 일도 일어나지 않는다.
+// 보여 주는 자리에서 이건 치명적이다 — 제일 재미있는 이 분이 지나면 남는
+// 게 빈 방과 자국 여덟 개다. 손바닥 패널의 '다시'로 되돌릴 수는 있지만,
+// 그건 보여 주는 사람이 알아야 하는 길이지 보는 사람이 겪는 일이 아니다.
+//
+// 그렇다고 죽자마자 새로 채우면 시체가 남지 않는다. 자국이 남고 그걸
+// 치워야 끝난다는 게 이 작품이 노리는 자리라, 시체는 한참 그대로 둬야 한다.
+//
+// 그래서 모자랄 때만 채운다. 성한 놈이 셋보다 적어지면 제일 오래된 시체
+// 하나가 작아지며 사라지고, 그 자리는 관 안에서 다시 시작한다. 방이 시체로
+// 가득 차지도 않고, 한 마리 죽였다고 바로 치워지지도 않는다.
+// ---------------------------------------------------------------------------
+
+/** 성한 놈이 이보다 적으면 채운다. */
+const RESTOCK_MIN = 3;
+/** 죽은 뒤 이 시간 동안은 무슨 일이 있어도 그대로 둔다(초). */
+const CORPSE_KEEP = 8;
+/** 사라지는 데 걸리는 시간(초). */
+const DISSOLVE_TIME = 0.8;
+
+/**
+ * 관으로 돌려보낸다. 다시 기어 나올 것이다.
+ *
+ * 들어가는 자리는 제일 한가한 관이다. 제 관으로만 돌려보내면 한 구멍에서만
+ * 계속 나오는 때가 생긴다 — 그 구멍 앞에 서 있던 사람만 계속 바쁘다.
+ */
+function sendBackToPipe(unit: RoachUnit): void {
+  // 뜯겨 나온 동강이 있으면 같이 거둔다.
+  const half = halfOf.get(unit);
+  if (half !== undefined) {
+    const at = props.indexOf(half);
+    if (at >= 0) props.splice(at, 1);
+    half.restore?.();
+    halfOf.delete(unit);
+  }
+
+  let pipe = pipes[0];
+  let fewest = Infinity;
+  for (const candidate of pipes) {
+    const waiting = units.filter((other) => other.surface === candidate.corridor).length;
+    if (waiting >= fewest) continue;
+    fewest = waiting;
+    pipe = candidate;
+  }
+
+  unit.heldBy = null;
+  unit.heldAlso = null;
+  unit.pull = 0;
+  unit.flying = false;
+  unit.dead = 0;
+  unit.gone = -1;
+  unit.walked = 0;
+  unit.roach.root.scale.setScalar(1);
+  unit.roach.revive();
+  unit.pipe = pipe;
+  unit.surface = pipe.corridor;
+  unit.crossing.setPipe(pipe.index);
+  scatterInLurk(unit.roach, pipe);
+  applySurface(unit);
+  log(`${units.indexOf(unit)}번이 파이프 ${pipe.index}로 돌아갔다`);
+}
+
+/**
+ * 모자라면 한 마리를 채운다. 매 프레임 부른다.
+ *
+ * 작아지며 사라지게 한다. 투명해지게 하고 싶었지만 그건 못 한다 — 재질을
+ * 여덟 마리가 나눠 쓰고 있어서(그래야 인스턴싱으로 묶인다) 하나를 흐리면
+ * 여덟이 다 흐려진다. 크기는 마리마다 다른 행렬에 들어 있어서 괜찮다.
+ */
+function restock(dt: number): void {
+  if (dt <= 0) return;
+
+  let alive = 0;
+  let oldest: RoachUnit | null = null;
+
+  for (const unit of units) {
+    if (!unit.roach.isSquashed()) {
+      unit.dead = 0;
+      alive += 1;
+      continue;
+    }
+
+    unit.dead += dt;
+
+    if (unit.gone >= 0) {
+      // 이미 돌아오기로 된 놈이다. 성한 수에 넣어 센다 — 안 넣으면 매
+      // 프레임 한 마리씩 더 치우기로 해서, 여섯 마리가 여섯 프레임 만에
+      // 통째로 사라진다. 실제로 그랬다.
+      alive += 1;
+      unit.gone += dt / DISSOLVE_TIME;
+      if (unit.gone >= 1) sendBackToPipe(unit);
+      else unit.roach.root.scale.setScalar(1 - unit.gone);
+      continue;
+    }
+
+    // 손에 들고 들여다보고 있는 시체를 치우지는 않는다. 뜯어낸 동강을
+    // 쥐고 있을 때도 마찬가지다 — 쥔 것이 손에서 사라지면 안 된다.
+    if (unit.heldBy !== null) continue;
+    const half = halfOf.get(unit);
+    if (half !== undefined && half.heldBy !== null) continue;
+
+    if (unit.dead < CORPSE_KEEP) continue;
+    if (oldest === null || unit.dead > oldest.dead) oldest = unit;
+  }
+
+  if (alive >= RESTOCK_MIN || oldest === null) return;
+  oldest.gone = 0;
+}
+
 /**
  * 기어다니는 소리를 마리마다 맞춘다. 매 프레임 부른다.
  *
@@ -3485,6 +3618,7 @@ function stepFrame(time: DOMHighResTimeStamp, frame?: XRFrame): void {
     unit.wasStartled = startled;
   }
 
+  restock(dt);
   updateRustle(dt);
   updateProps(dt);
 
@@ -3793,6 +3927,8 @@ Object.assign(window, {
       같이: unit.heldAlso === null ? '-' : unit.heldAlso.handedness,
       당김: +unit.pull.toFixed(2),
       뜯김: unit.roach.isTorn(),
+      죽은지: +unit.dead.toFixed(1),
+      사라짐: unit.gone < 0 ? '-' : +unit.gone.toFixed(2),
       비행: unit.flying ? +unit.flight.length().toFixed(2) : 0,
       활강: unit.roach.isGliding(),
       높이: +unit.roach.root.position.y.toFixed(3),

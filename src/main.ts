@@ -18,6 +18,7 @@ import type { Prop } from './props';
 import { makeHandTracker } from './hands';
 import type { TrackedHand } from './hands';
 import { makeDebugPanel } from './debug-panel';
+import type { DebugButton, DebugSetting } from './debug-panel';
 import {
   clearFakeHand,
   fakeHands,
@@ -2091,53 +2092,186 @@ handTracker.debug.visible = showHandDots;
 // 세션 안에서는 DOM 로그가 안 보인다. 헤드셋을 쓴 채로 '지금 뭐가 잡혔는지'
 // 볼 길이 이것뿐이다.
 // ---------------------------------------------------------------------------
+/** 패널이 글자를 만들 때 쓰는, 이번 프레임의 손. */
+let panelHands: TrackedHand[] = [];
+
+/**
+ * 눈금이 있는 설정 하나.
+ *
+ * 숫자를 직접 입력할 길이 없다(손가락 끝으로 누르는 판이다). 범위와 눈금을
+ * 정해 두고 −/+로만 움직인다.
+ */
+function numberSetting(
+  label: string,
+  from: number,
+  to: number,
+  by: number,
+  read: () => number,
+  write: (value: number) => void,
+  format: (value: number) => string = (value) => value.toFixed(2),
+): DebugSetting {
+  return {
+    label,
+    value: () => format(read()),
+    step: (delta) => {
+      // 0.1 + 0.05 같은 덧셈이 0.15000000000000002가 되면 글자가 깨진다.
+      const next = Math.round((read() + delta * by) / by) * by;
+      write(THREE.MathUtils.clamp(+next.toFixed(4), from, to));
+    },
+  };
+}
+
+/**
+ * 포비에이션. 0이면 가장자리까지 또렷하고, 1이면 가장자리를 크게 줄인다.
+ *
+ * three의 기본값은 1이다. 바퀴 다리는 1px짜리 선이라 가장자리에서 제일
+ * 먼저 뭉개지는데, 그게 헤드셋을 쓴 사람이 제일 먼저 보는 것이다.
+ */
+let foveation = 1;
+/**
+ * 눈당 프레임버퍼 배율. 1보다 크면 더 크게 그려 내려깎는다(슈퍼샘플링).
+ *
+ * 세션이 열릴 때 정해진다. 세션 안에서 바꿔도 다음 세션부터 먹는다 —
+ * 그래서 값 옆에 그렇게 적어 둔다.
+ */
+let frameScale = 1;
+
+const RENDER_SETTINGS: DebugSetting[] = [
+  numberSetting(
+    '포비에이션',
+    0,
+    1,
+    0.25,
+    () => foveation,
+    (value) => {
+      foveation = value;
+      renderer.xr.setFoveation(value);
+    },
+  ),
+  numberSetting(
+    '해상도',
+    0.8,
+    1.5,
+    0.1,
+    () => frameScale,
+    (value) => {
+      frameScale = value;
+      renderer.xr.setFramebufferScaleFactor(value);
+    },
+    (value) => `${value.toFixed(1)}× (다음 세션)`,
+  ),
+  numberSetting(
+    '환경맵',
+    0,
+    1.5,
+    0.05,
+    () => scene.environmentIntensity,
+    (value) => {
+      scene.environmentIntensity = value;
+    },
+  ),
+  // 껍질. 데스크톱에서 맞춰 둔 값이지만 진짜 방의 빛 아래서는 달라진다.
+  ...(['거칠기', '막', '간섭', '결'] as const).map((label, i) => {
+    const key = (['roughness', 'clearcoat', 'iridescence', 'anisotropy'] as const)[i];
+    return numberSetting(
+      label,
+      0,
+      1,
+      0.05,
+      () => roachSkins()[1][key],
+      (value) => {
+        for (const skin of roachSkins()) skin[key] = value;
+      },
+    );
+  }),
+];
+
+const VIEW_BUTTONS: DebugButton[] = [
+    {
+      label: '평면',
+      isOn: () => showPlanes,
+      press: () => {
+        showPlanes = !showPlanes;
+        applyPlaneVisibility();
+      },
+    },
+    {
+      label: '격자',
+      isOn: () => showGrids,
+      press: () => {
+        showGrids = !showGrids;
+        for (const grid of shellGrids) grid.visible = showGrids;
+      },
+    },
+    {
+      label: '손',
+      isOn: () => showHandDots,
+      press: () => {
+        showHandDots = !showHandDots;
+        handTracker.debug.visible = showHandDots;
+      },
+    },
+    {
+      // 구멍을 전부 다른 자리로 다시 뚫는다. 자리가 난수라, 헤드셋에서 여러
+      // 경우를 보려면 세션을 다시 시작하는 수밖에 없었다.
+      label: '다시',
+      press: repickPipes,
+    },
+    {
+      // 조용히 봐야 할 자리가 있다. 면접장에서 벌레 터지는 소리를 틀 수는 없다.
+      label: '소리',
+      isOn: () => sounds.isOn(),
+      press: () => {
+        sounds.setOn(!sounds.isOn());
+      },
+    },
+    {
+      // 벌레를 못 보는 사람에게 보여 줄 때. 겉모습만 바뀐다.
+      label: '안전',
+      isOn: () => safeMode,
+      press: () => {
+        safeMode = !safeMode;
+        applySafeMode();
+      },
+    },
+];
+
 const debugPanel = makeDebugPanel([
   {
-    label: '평면',
-    isOn: () => showPlanes,
-    press: () => {
-      showPlanes = !showPlanes;
-      applyPlaneVisibility();
+    label: '상태',
+    lines: () => {
+      // 렌더 비용은 직전 프레임 것이다. 패널이 renderer.render보다 앞에서
+      // 그려지기 때문이고, 한 프레임 묵은 숫자로 충분하다.
+      const cost = renderer.info.render;
+      return [
+        `${fps.toFixed(0)} fps · 드로우콜 ${cost.calls} · 삼각형 ${cost.triangles}`,
+        `평면 ${planeMeshes.size} · 껍데기 ${roomShell.surfaces.length}면` +
+          ` · 모서리 ${roomShell.edgeCount}`,
+        `빛 ${lighting.status()}` +
+          // 집는 기준(3.5cm)은 기기에서 재 본 값이 아니다. 지금 손가락이
+          // 얼마나 벌어져 있는지를 띄워 두면, 헤드셋에서 보고 맞출 수 있다.
+          ` · 집기 ${pinchGapText(panelHands)}`,
+        `짜부 ${squashed}마리${lastSmash === '' ? '' : ` (마지막 ${lastSmash})`}` +
+          `${frameFailures > 0 ? ` · 터짐 ${frameFailures}회: ${lastFrameError}` : ''}`,
+      ];
     },
+    buttons: VIEW_BUTTONS,
   },
   {
-    label: '격자',
-    isOn: () => showGrids,
-    press: () => {
-      showGrids = !showGrids;
-      for (const grid of shellGrids) grid.visible = showGrids;
-    },
+    // 어떤 면을 잡았고 구멍이 어디에 뚫렸는지. 헤드셋에서 뭔가 이상할 때
+    // 제일 먼저 봐야 하는 값인데, 줄이 길어 상태 탭에서는 늘 잘렸다.
+    label: '면',
+    lines: () => [
+      `파이프 ${placedCount === 0 ? '아직' : pipes.filter((p) => p.placed).map((p) => p.hostLabel).join(' · ')}`,
+      ...planeSummary(),
+    ],
+    buttons: VIEW_BUTTONS,
   },
   {
-    label: '손',
-    isOn: () => showHandDots,
-    press: () => {
-      showHandDots = !showHandDots;
-      handTracker.debug.visible = showHandDots;
-    },
-  },
-  {
-    // 구멍을 전부 다른 자리로 다시 뚫는다. 자리가 난수라, 헤드셋에서 여러
-    // 경우를 보려면 세션을 다시 시작하는 수밖에 없었다.
-    label: '다시',
-    press: repickPipes,
-  },
-  {
-    // 조용히 봐야 할 자리가 있다. 면접장에서 벌레 터지는 소리를 틀 수는 없다.
-    label: '소리',
-    isOn: () => sounds.isOn(),
-    press: () => {
-      sounds.setOn(!sounds.isOn());
-    },
-  },
-  {
-    // 벌레를 못 보는 사람에게 보여 줄 때. 겉모습만 바뀐다.
-    label: '안전',
-    isOn: () => safeMode,
-    press: () => {
-      safeMode = !safeMode;
-      applySafeMode();
-    },
+    // 써 봐야만 정할 수 있는 값들. 데스크톱에서 아무리 맞춰 봐야 헤드셋에서
+    // 다시 맞추게 되는 것들이라, 기기 안에서 손으로 돌릴 수 있어야 한다.
+    label: '설정',
+    settings: RENDER_SETTINGS,
   },
 ]);
 scene.add(debugPanel.group);
@@ -3535,26 +3669,9 @@ function stepFrame(time: DOMHighResTimeStamp, frame?: XRFrame): void {
   // 도구가 작품을 지울 수 있으면 안 된다 — 터지면 패널만 끈다.
   if (!panelFailed) {
     try {
-      if (debugPanel.group.visible) {
-        // 렌더 비용은 직전 프레임 것이다. 이 줄이 renderer.render보다 앞이라
-        // 그렇고, 한 프레임 묵은 숫자로 충분하다.
-        const cost = renderer.info.render;
-        debugPanel.setLines([
-          `${fps.toFixed(0)} fps · 드로우콜 ${cost.calls} · 삼각형 ${cost.triangles}`,
-          `평면 ${planeMeshes.size} · 껍데기 ${roomShell.surfaces.length}면` +
-            ` · 모서리 ${roomShell.edgeCount}`,
-          `빛 ${lighting.status()}`,
-          `짜부 ${squashed}마리${lastSmash === '' ? '' : ` (마지막 ${lastSmash})`}` +
-            // 집는 기준(3.5cm)은 기기에서 재 본 값이 아니다. 지금 손가락이
-            // 얼마나 벌어져 있는지를 띄워 두면, 헤드셋에서 보고 맞출 수 있다.
-            ` · 집기 ${pinchGapText(hands)}`,
-          // 파이프가 어디에 뚫렸는지. 자리를 코드가 고르게 된 뒤로는, 헤드셋에서
-          // 뭔가 이상할 때 제일 먼저 알아야 하는 값이 이것이다.
-          `파이프 ${placedCount === 0 ? '아직' : pipes.filter((p) => p.placed).map((p) => p.hostLabel).join(' · ')}` +
-            `${frameFailures > 0 ? ` · 프레임 터짐 ${frameFailures}회: ${lastFrameError}` : ''}`,
-          ...planeSummary(),
-        ]);
-      }
+      // 글자는 패널이 만든다. 보일 때만 부르므로, 안 보는 동안에는 문자열이
+      // 한 개도 안 생긴다 — VR에서는 그 쓰레기가 모였다 터질 때 프레임이 튄다.
+      panelHands = hands;
       debugPanel.update(hands, viewerPosition);
     } catch (error) {
       panelFailed = true;
@@ -3848,7 +3965,7 @@ function renderFrame(time: DOMHighResTimeStamp, frame?: XRFrame): void {
     // stepFrame 안에 있어서, 그 앞에서 터지면 패널은 묵은 내용을 들고 있다.
     if (!panelFailed) {
       try {
-        debugPanel.setLines([`프레임 터짐 ${frameFailures}회`, lastFrameError]);
+        // 터진 횟수와 까닭은 상태 탭이 이미 적는다.
         debugPanel.update(handTracker.hands, viewerPosition);
       } catch {
         panelFailed = true;
@@ -4276,14 +4393,24 @@ Object.assign(window, {
     setFakeFingertip(point.x, point.y, point.z);
     return { 평면: showPlanes, 격자: showGrids, 손: showHandDots };
   },
+  // 탭을 눌러 본다. 버튼과 같은 길을 밟으려고 자리를 패널에서 받아 온다.
+  poketab: (index = 0) => {
+    const point = debugPanel.tabPoint(index, new THREE.Vector3());
+    debugPanel.group.localToWorld(point);
+    setFakeFingertip(point.x, point.y, point.z);
+    return debugPanel.openTab();
+  },
   unpoke: () => {
     setFakeFingertip(0, -99, 0);
     return { 평면: showPlanes, 격자: showGrids, 손: showHandDots };
   },
   panel: () => ({
     보임: debugPanel.group.visible,
+    탭: debugPanel.openTab(),
     자리: debugPanel.group.position.toArray().map((c) => +c.toFixed(2)),
   }),
+  // 설정 항목들. 패널에 뜨는 것과 같은 값이다.
+  settings: () => RENDER_SETTINGS.map((s) => `${s.label} ${s.value()}`),
   // 껍데기 면들의 자리와 법선. 전부 방 안쪽을 봐야 한다.
   shell: () =>
     roomShell.surfaces.map((s) => {

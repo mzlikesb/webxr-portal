@@ -12,6 +12,7 @@ import {
 import type { PipeCrossing } from './portal-crossing';
 import { makeInstanceBatch } from './instance-batch';
 import { makeSounds } from './sound';
+import { makeLighting } from './lighting';
 import { makeProps } from './props';
 import type { Prop } from './props';
 import { makeHandTracker } from './hands';
@@ -960,12 +961,12 @@ function updatePipeFade(pipe: Pipe, headPosition: THREE.Vector3): void {
 //    오른다.
 // ---------------------------------------------------------------------------
 // ④에서 씬 조명을 포털 안으로 옮겼다. 포털 바깥에 조명을 받는 물체가
-// 바퀴벌레 하나 생겼으므로 다시 들인다. AR에서는 실제 방의 조명 정보가
-// 오지 않으므로(Quest 브라우저에 light estimation이 없다) 방 조명을 가정한다.
-scene.add(new THREE.HemisphereLight(0xffffff, 0x404050, 1.6));
-const roachSun = new THREE.DirectionalLight(0xffffff, 2);
-roachSun.position.set(0.5, 1, 0.4);
-scene.add(roachSun);
+// 바퀴벌레 하나 생겼으므로 다시 들인다.
+//
+// 여기 '퀘스트 브라우저에 light estimation이 없다'고 적어 두고 방 조명을
+// 가정했었다. 확인한 적 없는 추측이었다 — 이제 진짜 방의 빛을 물어보고,
+// 주면 그걸 쓰고 안 주면 가정으로 돌아간다(lighting.ts).
+const lighting = makeLighting(renderer, scene);
 
 // portalNormal은 ⑤에서 파이프 자세를 잡을 때 이미 선언해 두었다.
 
@@ -3542,6 +3543,7 @@ function stepFrame(time: DOMHighResTimeStamp, frame?: XRFrame): void {
           `${fps.toFixed(0)} fps · 드로우콜 ${cost.calls} · 삼각형 ${cost.triangles}`,
           `평면 ${planeMeshes.size} · 껍데기 ${roomShell.surfaces.length}면` +
             ` · 모서리 ${roomShell.edgeCount}`,
+          `빛 ${lighting.status()}`,
           `짜부 ${squashed}마리${lastSmash === '' ? '' : ` (마지막 ${lastSmash})`}` +
             // 집는 기준(3.5cm)은 기기에서 재 본 값이 아니다. 지금 손가락이
             // 얼마나 벌어져 있는지를 띄워 두면, 헤드셋에서 보고 맞출 수 있다.
@@ -4065,6 +4067,15 @@ Object.assign(window, {
             ).toFixed(2),
     };
   },
+  // 방 빛을 받고 있는지. 숫자를 주면 환경맵 세기를 바꿔 본다.
+  light: (strength?: number) => {
+    if (strength !== undefined) scene.environmentIntensity = strength;
+    return {
+      상태: lighting.status(),
+      방빛: lighting.live(),
+      환경맵: +scene.environmentIntensity.toFixed(2),
+    };
+  },
   // 소리가 깨어 있는지, 지금 몇 자리가 울리는지.
   sound: () => sounds.state(),
   // 소리를 직접 내 본다. 자리는 그 바퀴 위.
@@ -4315,7 +4326,16 @@ const SESSION_INIT: XRSessionInit = {
   // 켜졌는지는 session.enabledFeatures로 확인한다.
   // hand-tracking: 손가락 끝으로 건드리거나 손바닥으로 내려치는 데 쓴다.
   // 관절 위치는 frame.getJointPose로 읽는다.
-  optionalFeatures: ['plane-detection', 'anchors', 'hit-test', 'hand-tracking'],
+  // light-estimation: 방의 빛(구면조화 + 주광원 + 반사 큐브맵). 주면 벌레가
+  // 그 방의 빛을 받고 등껍질에 그 방이 비친다. 안 주면 가정한 조명으로
+  // 돌아간다 — 어느 쪽이든 같은 코드가 돈다.
+  optionalFeatures: [
+    'plane-detection',
+    'anchors',
+    'hit-test',
+    'hand-tracking',
+    'light-estimation',
+  ],
 };
 
 let currentSession: XRSession | null = null;

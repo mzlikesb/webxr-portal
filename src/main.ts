@@ -1122,6 +1122,7 @@ function resetRoaches(): void {
     // 쥐고 있던 놈도 손에서 놓인다.
     unit.heldBy = null;
     unit.heldAlso = null;
+    unit.pull = 0;
     unit.flying = false;
     unit.roach.revive();
     unit.pipe = pipe;
@@ -1886,6 +1887,16 @@ interface RoachUnit {
    * 둘 중 하나가 되고, 둘 다 저글링이 아니다.
    */
   heldAlso: TrackedHand | null;
+  /**
+   * 두 손이 잡아당기는 정도(0~1). 1에 닿으면 끊어진다.
+   *
+   * 몸에게 준 값을 여기 적어 둔다 — 기기에서 'TEAR_AT이 너무 먼가'를
+   * 가늠하려면 지금 얼마나 당겼는지가 보여야 하고, roach 안의 값은
+   * 밖에서 읽을 수 없다.
+   */
+  pull: number;
+  /** 두 손이 같이 쥔 순간의 두 손 사이 거리(m). 여기서부터 벌린 만큼을 센다. */
+  pullFrom: number;
   /** 손을 떠나 날아가는 중인지. 걷지도 않고 모서리도 넘지 않는다. */
   flying: boolean;
   /** 그동안의 속도(월드, m/s). flying이 false면 뜻이 없다. */
@@ -1935,6 +1946,8 @@ for (let i = 0; i < ROACH_COUNT; i += 1) {
     pipe,
     heldBy: null,
     heldAlso: null,
+    pull: 0,
+    pullFrom: 0,
     flying: false,
     flight: new THREE.Vector3(),
     wasStartled: false,
@@ -2335,6 +2348,70 @@ function carryRoach(unit: RoachUnit, hand: TrackedHand, point: THREE.Vector3): v
   unit.roach.root.quaternion.copy(parentQuat.invert()).multiply(handQuat);
 }
 
+// ---------------------------------------------------------------------------
+// 두 손으로 잡아당겨 찢기
+//
+// 한 손에 쥔 것을 다른 손으로도 쥐면, 사람이 다음에 하는 건 둘 중 하나다 —
+// 한 손을 놓아 넘기거나, 양쪽으로 당기는 것. 넘기는 쪽은 이미 된다.
+//
+// 재는 건 두 손가락 사이의 거리다. 몸이 얼마나 늘어났는지가 아니다 — 몸은
+// 거의 안 늘어나고(PULL_STRETCH), 사람이 느끼는 건 자기 두 손의 거리다.
+// ---------------------------------------------------------------------------
+
+/**
+ * 잡은 뒤 이만큼 더 벌어지면 끊어진다(m).
+ *
+ * '두 손 사이가 몇 cm냐'가 아니라 '잡은 자리에서 얼마나 더 벌렸냐'로
+ * 잰다. 절대 거리로 재 보고 버린 길이다 — 4cm짜리 몸으로는 두 손 사이를
+ * 메울 수가 없어서, 한계를 14cm에 두면 두 번째 손이 벌레에서 한참 떨어진
+ * 허공을 집고 있게 된다. 몸길이보다 가까이 두면 이번엔 집는 반경(5.5cm)과
+ * 겹쳐서, 넘겨주려고 두 손을 모으는 동안 찢어진다.
+ *
+ * 벌린 거리로 재면 둘 다 없다. 어디서 잡았든 6cm를 더 벌리는 것이고,
+ * 그동안 몸은 1.4cm 늘어난다 — 손가락은 늘어난 몸의 양 끝에 있다.
+ */
+const TEAR_TRAVEL = 0.06;
+/** 이만큼은 손떨림으로 친다(m). 가만히 쥐고 있어도 몸이 꿈틀하지 않게. */
+const TEAR_SLACK = 0.01;
+
+const tearFrom = new THREE.Vector3();
+
+/** 엄지와 검지 끝의 가운데. 그 손이 집고 있는 자리다. */
+function pinchMid(hand: TrackedHand, out: THREE.Vector3): THREE.Vector3 {
+  return out.addVectors(hand.tips[0], hand.tips[1]).multiplyScalar(0.5);
+}
+
+/**
+ * 두 손이 벌어진 거리를 재서, 늘이거나 끊는다.
+ *
+ * @param point 같이 쥔 손(두 번째 손)의 집는 자리
+ */
+function pullApart(unit: RoachUnit, point: THREE.Vector3): void {
+  const first = unit.heldBy;
+  if (first === null) return;
+
+  const travel = pinchMid(first, tearFrom).distanceTo(point) - unit.pullFrom;
+  const k = (travel - TEAR_SLACK) / TEAR_TRAVEL;
+  if (k < 1) {
+    unit.pull = Math.max(0, k);
+    unit.roach.setStretch(k);
+    return;
+  }
+
+  unit.pull = 1;
+
+  unit.heldBy = null;
+  unit.heldAlso = null;
+  unit.roach.tear();
+  squashed += 1;
+  lastSmash = '뜯김';
+  // 두 동은 그 자리에서 떨어진다. 당긴 손 속도를 실으면 반쪽이 방을
+  // 가로질러 날아가는데, 끊어진 것은 손에서 툭 떨어지는 것이다.
+  unit.flying = true;
+  unit.flight.set(0, 0, 0);
+  log(`${units.indexOf(unit)}번을 뜯었다`);
+}
+
 /**
  * 쥔 손이 펴졌다. 떨어뜨릴 것인가, 다른 손에 넘길 것인가.
  *
@@ -2350,6 +2427,10 @@ function releaseRoach(unit: RoachUnit, velocity: THREE.Vector3): void {
   // 넘긴다. 날지도, 떨어지지도 않는다 — 아직 쥐여 있다.
   unit.heldBy = unit.heldAlso;
   unit.heldAlso = null;
+  // 당기던 손이 하나 빠졌으니 늘어난 몸도 되돌린다. 안 되돌리면 넘겨받은
+  // 뒤로도 영영 늘어난 채 있는다.
+  unit.pull = 0;
+  unit.roach.setStretch(0);
   log(`${units.indexOf(unit)}번이 다른 손으로 넘어갔다`);
 }
 
@@ -2478,7 +2559,11 @@ function applyGrabs(hands: TrackedHand[]): void {
     if (!hand.tracked) {
       // 손이 사라졌으니 던진 속도도 믿을 수 없다. 그냥 떨어뜨린다.
       if (held !== undefined) releaseRoach(held, ZERO_VELOCITY);
-      if (second !== undefined) second.heldAlso = null;
+      if (second !== undefined) {
+        second.heldAlso = null;
+        second.pull = 0;
+        second.roach.setStretch(0);
+      }
       if (heldProp !== undefined) throwProp(heldProp, ZERO_VELOCITY);
       continue;
     }
@@ -2498,7 +2583,11 @@ function applyGrabs(hands: TrackedHand[]): void {
     if (second !== undefined) {
       if (gap > PINCH_OPEN) {
         second.heldAlso = null;
+        second.pull = 0;
+        second.roach.setStretch(0);
         log(`${units.indexOf(second)}번에서 손을 뗐다`);
+      } else {
+        pullApart(second, pinchPoint);
       }
       continue;
     }
@@ -2574,6 +2663,9 @@ function applyGrabs(hands: TrackedHand[]): void {
     // 순간에 이쪽으로 넘어온다.
     if (caught.heldBy !== null) {
       caught.heldAlso = hand;
+      // 찢는 것은 여기서부터 얼마나 더 벌렸는지로 잰다. 잡은 자리가
+      // 저마다 다르니(집는 반경이 5.5cm다) 기준을 그때그때 적어 둔다.
+      caught.pullFrom = pinchMid(caught.heldBy, tearFrom).distanceTo(pinchPoint);
       log(`${units.indexOf(caught)}번을 같이 쥐었다`);
       continue;
     }
@@ -3553,6 +3645,8 @@ Object.assign(window, {
       번호: i,
       쥠: unit.heldBy === null ? '-' : unit.heldBy.handedness,
       같이: unit.heldAlso === null ? '-' : unit.heldAlso.handedness,
+      당김: +unit.pull.toFixed(2),
+      뜯김: unit.roach.isTorn(),
       비행: unit.flying ? +unit.flight.length().toFixed(2) : 0,
       활강: unit.roach.isGliding(),
       높이: +unit.roach.root.position.y.toFixed(3),
@@ -3616,7 +3710,15 @@ Object.assign(window, {
       손바닥높이: +palmLocal.y.toFixed(3),
       높이통과: Math.abs(palmLocal.y) <= SMASH_HEIGHT,
       덮음: underHand(hand, node, unit.roach.root.position),
-      상태: unit.roach.isSquashed() ? '짜부' : unit.flying ? '비행' : unit.heldBy ? '쥠' : '성함',
+      상태: unit.roach.isTorn()
+        ? '뜯김'
+        : unit.roach.isSquashed()
+          ? '짜부'
+          : unit.flying
+            ? '비행'
+            : unit.heldBy
+              ? '쥠'
+              : '성함',
     };
   },
   // 세이프 모드를 껐다 켠다.

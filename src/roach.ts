@@ -209,6 +209,18 @@ export interface Roach {
   scare(x: number, z: number): void;
   /** 납작하게 짜부러뜨린다. 되돌아오지 않는다. */
   squash(): void;
+  /**
+   * 두 손이 잡아당기는 정도를 준다(0~1). 1이 되기 전에 쓰는 것이다.
+   *
+   * 끊는 것과 따로 둔다. 당기는 동안의 모습(늘어남, 거세지는 발버둥)은
+   * 끊어지기 전에 보여야 하고, 끊을지 말지는 손이 얼마나 벌어졌는지를
+   * 아는 쪽(main)이 정한다.
+   */
+  setStretch(k: number): void;
+  /** 두 동으로 끊는다. 짜부와 달리 눌리지 않고, 가운데가 벌어진다. */
+  tear(): void;
+  /** 끊어졌는지. */
+  isTorn(): boolean;
   /** 이미 짜부러졌는지. 밖에서 더 건드릴 필요가 없다. */
   isSquashed(): boolean;
   /**
@@ -430,6 +442,16 @@ function buildAntenna(material: THREE.Material, side: number): Antenna {
 
 interface BuiltBody {
   body: THREE.Group;
+  /**
+   * 머리·앞가슴판 쪽. 끊어져도 손에 남는 쪽이다.
+   *
+   * 몸을 두 동으로 나눠 담는다. 두 손으로 잡아당겨 찢으려면 어디서
+   * 끊어지는지가 정해져 있어야 하고, 실제로 끊어지는 자리는 앞가슴과
+   * 배 사이다 — 다리 여섯은 전부 앞가슴에 붙어 있으니 앞쪽에 남는다.
+   */
+  front: THREE.Group;
+  /** 배·날개 쪽. 끊어져 떨어져 나가는 쪽이다. */
+  back: THREE.Group;
   /** 딱지날개의 경첩. 날 때 바깥으로 들린다. */
   elytra: THREE.Group[];
   /** 뒷날개의 경첩. 날 때만 보이고, 여기서 퍼덕인다. */
@@ -445,6 +467,12 @@ function buildBody(
 ): BuiltBody {
   const body = new THREE.Group();
 
+  // 두 동으로 나눠 담는다. 자리는 그대로고, 어느 그룹에 담기는지만 다르다.
+  const front = new THREE.Group();
+  const back = new THREE.Group();
+  body.add(front);
+  body.add(back);
+
   // 바퀴벌레는 아주 납작하다. 그리고 몸 아랫면이 바닥(y=0)을 파고들면 안 된다.
   // 각 덩어리의 '중심 y − 세로 반지름'이 0보다 커야 한다.
   // 배 + 날개. 몸의 대부분을 차지하는 납작한 타원.
@@ -452,20 +480,20 @@ function buildBody(
   const abdomen = new THREE.Mesh(sphereGeometry(0.3, 16, 12), material);
   abdomen.scale.set(0.68, 0.26, 1.3); // 폭 0.41, 세로 반지름 0.078, 길이 0.78
   abdomen.position.set(0, 0.105, -0.12); // 아랫면 0.027, 뒤끝 -0.51
-  body.add(abdomen);
+  back.add(abdomen);
 
   // 앞가슴판. 머리를 덮는 방패다. 실측은 '폭이 길이의 2.5배'라
   // 앞뒤로 짧고 좌우로 넓다. 바퀴벌레를 위에서 봤을 때의 인상이 여기서 나온다.
   const pronotum = new THREE.Mesh(sphereGeometry(0.22, 16, 12), material);
   pronotum.scale.set(1, 0.34, 0.4); // 폭 0.44, 길이 0.176 → 2.5배
   pronotum.position.set(0, 0.115, 0.3);
-  body.add(pronotum);
+  front.add(pronotum);
 
   // 머리. 앞가슴판 아래로 거의 숨는다.
   const head = new THREE.Mesh(sphereGeometry(0.11, 12, 10), material);
   head.scale.set(0.85, 0.55, 0.7);
   head.position.set(0, 0.09, 0.44);
-  body.add(head);
+  front.add(head);
 
   // 눈. 머리 양옆에 붙은 납작한 콩 모양. 작지만 이게 없으면 머리가
   // 그냥 덩어리로 보인다.
@@ -473,7 +501,7 @@ function buildBody(
     const eye = new THREE.Mesh(sphereGeometry(0.038, 8, 6), eyeMaterial);
     eye.scale.set(0.7, 1.1, 1.3);
     eye.position.set(side * 0.075, 0.105, 0.455);
-    body.add(eye);
+    front.add(eye);
   }
 
   // 미병(꼬리털). 배 끝에서 뒤로 벌어진 짧은 한 쌍.
@@ -483,7 +511,7 @@ function buildBody(
     cercus.position.set(side * 0.055, 0.09, -0.47);
     cercus.rotation.y = side > 0 ? -(Math.PI - 0.45) : Math.PI - 0.45; // 뒤·바깥으로
     cercus.rotation.z = -0.12;
-    body.add(cercus);
+    back.add(cercus);
   }
 
   // 딱지날개 한 쌍. 등을 덮는 얇은 판 두 장이 가운데서 겹친다.
@@ -500,7 +528,7 @@ function buildBody(
     const hinge = new THREE.Group();
     hinge.position.set(0, 0.175, -0.13); // 등 가운데 이음선
     hinge.rotation.z = -side * 0.12; // 바깥 가장자리를 아래로
-    body.add(hinge);
+    back.add(hinge);
 
     const wing = new THREE.Mesh(sphereGeometry(0.3, 16, 12), wingMaterial);
     wing.scale.set(0.567, 0.05, 1.17); // 반폭 0.17, 두께 0.015, 반길이 0.35
@@ -516,7 +544,7 @@ function buildBody(
     const fanHinge = new THREE.Group();
     fanHinge.position.set(0, 0.16, -0.16);
     fanHinge.visible = false;
-    body.add(fanHinge);
+    back.add(fanHinge);
 
     // 길고 넓은 부채다. 몸보다 길어야 한다 — 짧으면 '등이 벌어졌다'로 보인다.
     const fan = new THREE.Mesh(sphereGeometry(0.3, 12, 8), hindwingMaterial);
@@ -526,7 +554,7 @@ function buildBody(
     hindwings.push(fanHinge);
   }
 
-  return { body, elytra, hindwings };
+  return { body, front, back, elytra, hindwings };
 }
 
 /**
@@ -609,6 +637,17 @@ function makeContactShadow(): THREE.Mesh {
 const GORE_SPREAD = 0.5;
 /** 짜부러진 뒤 다리가 떠는 시간(초). */
 const TWITCH_TIME = 2.4;
+
+/**
+ * 두 손이 잡아당길 때 몸이 늘어나는 최대 길이(몸길이 배수).
+ *
+ * 1.4cm다. 손이 벌어지는 만큼 늘이면 4cm짜리가 13cm가 되어 고무가 되고,
+ * 아예 안 늘이면 끊어지는 순간이 예고 없이 와서 '왜 터졌지'가 된다.
+ * 실제로도 껍질은 거의 안 늘어나다 한번에 준다 — 버티는 티만 내면 된다.
+ */
+const PULL_STRETCH = 0.35;
+/** 끊어진 뒤 두 동이 벌어지는 거리(몸길이 배수). */
+const TORN_GAP = 0.75;
 
 /**
  * 날갯짓 각속도(라디안/초). 23Hz다.
@@ -744,6 +783,14 @@ interface Gore {
    * 아니라 '사라졌다'가 된다.
    */
   bits: THREE.Group;
+  /**
+   * 바닥 자국을 담은 그룹.
+   *
+   * 끊어진 순간은 아직 공중이다. 거기서 바닥 자국까지 같이 켜면 허공에
+   * 검은 판이 하나 떠 있게 된다 — 자국은 내려앉은 뒤에 켠다. 메시의
+   * visible로는 안 된다(배칭이 숨겨 둔다), 그래서 그룹을 들고 있는다.
+   */
+  floor: THREE.Group;
   stain: THREE.Mesh;
   /**
    * 얼룩을 축마다 다르게 늘이는 비율.
@@ -821,7 +868,7 @@ function buildGore(): Gore {
   // 다 퍼지기 전에는 점만 하다. 0으로 두면 첫 프레임에 행렬이 퇴화한다.
   for (const piece of pieces) piece.node.scale.setScalar(1e-4);
 
-  return { group, bits, stain, pieces, stainAspect };
+  return { group, bits, floor: spin, stain, pieces, stainAspect };
 }
 
 // ---------------------------------------------------------------------------
@@ -883,7 +930,7 @@ export function makeRoach(): Roach {
 
   // 몸통만 따로 쥐고 있는다. 걸을 때 이 그룹만 흔들 것이다 — 고관절까지 같이
   // 흔들면 발 자국을 몸 공간으로 되돌리는 계산이 어긋난다.
-  const { body, elytra, hindwings } = buildBody(shell, wingShell, limb, eye, hindwing);
+  const { body, front, back, elytra, hindwings } = buildBody(shell, wingShell, limb, eye, hindwing);
   model.add(body);
 
   // ── 세이프 모드로 갈아입을 수 있게 ──
@@ -906,7 +953,8 @@ export function makeRoach(): Roach {
   model.add(legLook);
 
   const antennae = [buildAntenna(limb, 1), buildAntenna(limb, -1)];
-  for (const antenna of antennae) bugLook.add(antenna.segments[0]);
+  // 더듬이는 머리에 붙어 있다. 끊어지면 앞쪽 동과 함께 간다.
+  for (const antenna of antennae) front.add(antenna.segments[0]);
 
   const legs: Leg[] = [];
 
@@ -993,7 +1041,7 @@ export function makeRoach(): Roach {
   // 돌아다니다가, 위협이 다가오면 '얼어붙고', 그 다음 '튄다'.
   // 얼어붙는 단계가 핵심이다. 바로 도망가게 하면 그냥 빠른 물체로 보이는데,
   // 0.2초쯤 완전히 멎었다가 터지듯 달리면 그제서야 벌레처럼 보인다.
-  type State = 'wander' | 'startle' | 'flee' | 'groom' | 'squashed' | 'held' | 'glide';
+  type State = 'wander' | 'startle' | 'flee' | 'groom' | 'squashed' | 'held' | 'glide' | 'torn';
   let state: State = 'wander';
   /** 지금 상태가 끝날 때까지 남은 시간. */
   let stateTimer = 0;
@@ -1051,6 +1099,10 @@ export function makeRoach(): Roach {
   let twitchT = 0;
   /** 손에 잡힌 뒤 흐른 시간(초). 발버둥이 이걸로 돈다. */
   let heldT = 0;
+  /** 두 손이 잡아당기는 정도(0~1). 1에 닿으면 끊어진다. */
+  let pullT = 0;
+  /** 끊어진 뒤 흐른 시간. 두 동이 벌어지는 게 이걸로 돈다(0~1). */
+  let tornT = 0;
   /** 날기 시작한 뒤 흐른 시간(초). 날개가 펴지고 퍼덕이는 주기가 이걸로 돈다. */
   let glideT = 0;
 
@@ -1461,6 +1513,14 @@ export function makeRoach(): Roach {
 
     model.scale.setScalar(ROACH_LENGTH);
 
+    // ── 두 손이 잡아당기는 중 ──
+    //
+    // 늘어나는 건 조금이고(PULL_STRETCH), 대신 발버둥이 거세진다. 끊어지는
+    // 순간이 예고 없이 오면 '왜 터졌지'가 되므로, 당길수록 더 몸부림쳐서
+    // 지금 뭔가 한계로 가고 있다는 걸 보여 준다.
+    back.position.z = -pullT * PULL_STRETCH;
+    const fight = 1 + pullT * 0.9;
+
     // 몸통은 따로 비틀지 않는다. 비틀면 잡힌 자리까지 같이 움직여서, 아래에서
     // 애써 고정한 것이 무너진다. 몸부림은 model 하나에 모으고 나머지는
     // 다리와 더듬이가 낸다.
@@ -1469,9 +1529,9 @@ export function makeRoach(): Roach {
 
     // 주기가 다른 셋을 축마다 따로 줘서 되풀이되는 자세가 눈에 안 띄게 한다.
     model.rotation.set(
-      Math.sin(heldT * 3.7) * 0.34,
-      Math.sin(heldT * 2.9) * 0.4,
-      Math.sin(heldT * 3.1) * 0.45,
+      Math.sin(heldT * 3.7) * 0.34 * fight,
+      Math.sin(heldT * 2.9) * 0.4 * fight,
+      Math.sin(heldT * 3.1) * 0.45 * fight,
     );
 
     // ── 잡힌 자리는 손가락에 박혀 있어야 한다 ──
@@ -1487,10 +1547,10 @@ export function makeRoach(): Roach {
 
     legs.forEach((leg, i) => {
       const t = heldT * (15 + i * 2.6) + i * 1.9;
-      leg.hip.rotation.y = leg.restYaw + leg.side * (0.45 + Math.sin(t) * 0.5);
-      leg.femur.rotation.z = -0.45 + Math.sin(t * 1.27 + 1) * 0.55;
-      leg.knee.rotation.z = -0.8 + Math.sin(t * 0.91 + 2) * 0.75;
-      leg.tarsus.rotation.z = Math.sin(t * 1.63) * 0.45;
+      leg.hip.rotation.y = leg.restYaw + leg.side * (0.45 + Math.sin(t) * 0.5 * fight);
+      leg.femur.rotation.z = -0.45 + Math.sin(t * 1.27 + 1) * 0.55 * fight;
+      leg.knee.rotation.z = -0.8 + Math.sin(t * 0.91 + 2) * 0.75 * fight;
+      leg.tarsus.rotation.z = Math.sin(t * 1.63) * 0.45 * fight;
     });
 
     for (const antenna of antennae) {
@@ -1540,10 +1600,17 @@ export function makeRoach(): Roach {
       leg.tarsus.rotation.z = leg.tarsus.rotation.z * (1 - t);
     }
 
-    // ── 터진 것들 ──
-    //
-    // 몸이 눌리는 것(0.12초)보다 느리게 퍼진다. 같이 가면 한 동작으로 보여서
-    // '눌렸다'로 끝나는데, 자국이 뒤따라 번져야 '터졌다'가 된다.
+    spreadGore(dt);
+    twitchLegs(dt);
+  }
+
+  /**
+   * 터져 나온 것들이 번진다.
+   *
+   * 몸이 눌리는 것(0.12초)보다 느리게 퍼진다. 같이 가면 한 동작으로 보여서
+   * '눌렸다'로 끝나는데, 자국이 뒤따라 번져야 '터졌다'가 된다.
+   */
+  function spreadGore(dt: number): void {
     goreT = Math.min(1, goreT + dt / GORE_SPREAD);
     const g = goreT * (2 - goreT); // 처음에 확 밀려 나오고 천천히 멎는다
     // PlaneGeometry는 X-Y에 서 있고 X로 눕혀 뒀다. 그래서 로컬 x가 땅의 가로,
@@ -1553,14 +1620,18 @@ export function makeRoach(): Roach {
     for (const piece of gore.pieces) {
       piece.node.scale.set(piece.size.x * g, piece.size.y * g, piece.size.z * g);
     }
+  }
 
-    // ── 경련 ──
-    //
-    // 눌린 자세로 바로 굳으면 소품이다. 죽은 것과 죽어 가는 것의 차이가 여기
-    // 있고, 보는 사람이 손을 떼고도 한참 쳐다보게 되는 것도 이것 때문이다.
-    //
-    // 사인 하나면 규칙적인 떨림이라 기계처럼 보인다. 주기가 다른 둘을 곱하면
-    // 떨다 멎다 다시 떠는 모양이 나온다.
+  /**
+   * 경련.
+   *
+   * 죽은 자세로 바로 굳으면 소품이다. 죽은 것과 죽어 가는 것의 차이가 여기
+   * 있고, 보는 사람이 손을 떼고도 한참 쳐다보게 되는 것도 이것 때문이다.
+   *
+   * 사인 하나면 규칙적인 떨림이라 기계처럼 보인다. 주기가 다른 둘을 곱하면
+   * 떨다 멎다 다시 떠는 모양이 나온다.
+   */
+  function twitchLegs(dt: number): void {
     twitchT += dt;
     const left = 1 - twitchT / TWITCH_TIME;
     if (left > 0) {
@@ -1573,11 +1644,48 @@ export function makeRoach(): Roach {
     }
   }
 
+  /**
+   * 끊어진 자세.
+   *
+   * 짜부와 다른 건 눌리지 않았다는 것이다. 몸 두께는 그대로고, 가운데가
+   * 비어 있다 — 두 동이 벌어지고 그 사이로 터져 나온다. 다리 여섯은 전부
+   * 앞가슴에 붙어 있으니 앞쪽 동에 남아서 거기서 떤다.
+   */
+  function poseTorn(dt: number): void {
+    tornT = Math.min(1, tornT + dt * 6); // 0.17초면 다 벌어진다
+    const t = tornT * tornT * (3 - 2 * tornT);
+
+    model.scale.setScalar(ROACH_LENGTH);
+    body.position.y = 0;
+    body.rotation.set(0, 0, 0);
+
+    // 떨어져 나간 반쪽은 끊어진 자리를 축으로 밀려나며 제멋대로 돈다.
+    back.position.z = -(PULL_STRETCH + (TORN_GAP - PULL_STRETCH) * t);
+    back.rotation.set(0.55 * t, -0.3 * t, 0.8 * t);
+
+    for (const leg of legs) {
+      leg.hip.rotation.y = leg.restYaw + leg.side * 0.5 * t;
+      leg.femur.rotation.z = leg.femur.rotation.z * (1 - t) + -0.2 * t;
+      leg.knee.rotation.z = leg.knee.rotation.z * (1 - t) + -0.35 * t;
+      leg.tarsus.rotation.z = leg.tarsus.rotation.z * (1 - t);
+    }
+
+    spreadGore(dt);
+    twitchLegs(dt);
+  }
+
   function update(dt: number, speedScale: number, threat: THREE.Vector3 | null): void {
     if (dt <= 0) return;
 
     if (state === 'squashed') {
       poseSquashed(dt);
+      avoidX = 0;
+      avoidZ = 0;
+      return;
+    }
+
+    if (state === 'torn') {
+      poseTorn(dt);
       avoidX = 0;
       avoidZ = 0;
       return;
@@ -1841,6 +1949,32 @@ export function makeRoach(): Roach {
       gore.group.visible = true;
       // 발 자국은 이제 쓰이지 않는다. 다리는 IK 대신 눌린 자세로 굳는다.
     },
+    setStretch(k) {
+      if (state !== 'held') return;
+      pullT = clamp(k, 0, 1);
+    },
+    tear() {
+      if (state === 'squashed' || state === 'torn') return;
+      state = 'torn';
+      tornT = 0;
+      goreT = 0;
+      twitchT = 0;
+      speed = 0;
+      targetSpeed = 0;
+      turnRate = 0;
+      // 발버둥으로 뒤틀려 있던 몸을 바로 세운다. 터진 것들과 바닥 자국은
+      // root에 달려 있어서, 몸이 돌아간 채로 끊어지면 내장만 딴 데서 번진다.
+      model.rotation.set(0, 0, 0);
+      model.position.set(0, 0, 0);
+      closeWings();
+      gore.group.visible = true;
+      // 끊어지는 자리는 아직 공중이다. 바닥 자국까지 같이 켜면 허공에 검은
+      // 판이 떠 있게 된다 — 내려앉은 뒤에 켠다(land).
+      gore.floor.visible = false;
+    },
+    isTorn() {
+      return state === 'torn';
+    },
     setSafe(on) {
       bugLook.visible = !on;
       legLook.visible = !on;
@@ -1866,6 +2000,7 @@ export function makeRoach(): Roach {
       if (state === 'squashed' || state === 'held') return;
       state = 'held';
       heldT = 0;
+      pullT = 0;
       speed = 0;
       targetSpeed = 0;
       turnRate = 0;
@@ -1874,6 +2009,11 @@ export function makeRoach(): Roach {
       return state === 'held';
     },
     land() {
+      // 끊어진 놈이 내려앉았다. 이제야 바닥 자국을 켠다.
+      if (state === 'torn') {
+        gore.floor.visible = true;
+        return;
+      }
       if (state !== 'held' && state !== 'glide') return;
       state = 'wander';
       model.rotation.set(0, 0, 0);
@@ -1885,10 +2025,17 @@ export function makeRoach(): Roach {
       scare(root.position.x, root.position.z + 0.2);
     },
     revive() {
-      if (state !== 'squashed' && state !== 'held' && state !== 'glide') return;
+      if (state === 'wander' || state === 'startle' || state === 'flee' || state === 'groom') {
+        return;
+      }
       state = 'wander';
       squashT = 0;
+      pullT = 0;
+      tornT = 0;
+      back.position.z = 0;
+      back.rotation.set(0, 0, 0);
       gore.group.visible = false;
+      gore.floor.visible = true;
       model.scale.setScalar(ROACH_LENGTH);
       model.rotation.set(0, 0, 0);
       model.position.set(0, 0, 0);
@@ -1898,7 +2045,9 @@ export function makeRoach(): Roach {
       plantAll();
     },
     isSquashed() {
-      return state === 'squashed';
+      // 끊어진 것도 죽은 것이다. 다시 집히지도, 또 맞지도, 비키지도
+      // 않는다 — 그 모든 판정이 이 하나를 보고 있다.
+      return state === 'squashed' || state === 'torn';
     },
     avoid(x, z) {
       const dx = root.position.x - x;

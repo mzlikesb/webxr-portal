@@ -473,6 +473,13 @@ interface Pipe {
   corridor: WalkSurface;
   /** 뚫린 진짜 면. 못 찾았으면 null. 벽일 수도 바닥·천장일 수도 있다. */
   host: WalkSurface | null;
+  /**
+   * 구멍의 자리. host 면의 로컬 좌표다.
+   *
+   * 놀란 놈이 '어디로 달려야 하는지'가 이것이다. 모서리만으로는 못 찾는다 —
+   * 모서리는 '넘었는지'를 가리는 선이지 목적지가 아니다.
+   */
+  mouth: THREE.Vector3;
   /** 복도 ↔ 그 면의 모서리. 다시 뚫으면 걷어내고 새로 만든다. */
   link: { surface: WalkSurface; edge: SurfaceEdge }[];
   /** 어디에 뚫렸는지. 로그와 손바닥 패널에만 쓴다. */
@@ -610,6 +617,7 @@ function makePipe(index: number): Pipe {
     spot: new THREE.Vector3(),
     placed: false,
     emerged: false,
+    mouth: new THREE.Vector3(),
   };
 }
 
@@ -1137,6 +1145,10 @@ function resetRoaches(): void {
     unit.flying = false;
     unit.dead = 0;
     unit.gone = -1;
+    unit.hiding = 0;
+    unit.homing = false;
+    unit.bolting = 0;
+    unit.roach.setEscape(null);
     unit.walked = 0;
     // 사라지던 중이었으면 작아진 채로 멎어 있다.
     unit.roach.root.scale.setScalar(1);
@@ -1769,6 +1781,8 @@ function linkPipeToHost(pipe: Pipe): void {
   // 아래턱 위의 한 점과, 거기서 구멍 쪽으로 가는 방향을 면의 로컬 2D로 옮긴다.
   wallLocal.copy(pipe.corridor.node.position);
   pipe.host.node.worldToLocal(wallLocal);
+  // 놀란 놈이 달려갈 자리. 모서리를 만들기 전에 적어 둔다.
+  pipe.mouth.copy(wallLocal);
   portalUp
     .set(0, 1, 0)
     .applyQuaternion(pipe.group.quaternion)
@@ -1931,6 +1945,12 @@ interface RoachUnit {
   dead: number;
   /** 사라지는 중이면 0~1. 아니면 -1. */
   gone: number;
+  /** 관 안에 숨어 있는 남은 시간(초). 0이면 숨은 게 아니다. */
+  hiding: number;
+  /** 지금 구멍 쪽으로 달아날 자리를 못박아 둔 상태인지. */
+  homing: boolean;
+  /** 구멍으로 달리는 남은 시간(초). 놀랄 때마다 다시 채워진다. */
+  bolting: number;
   /** 활강이 휘는 쪽과 세기(-1~1). 뛰어내릴 때 정한다. */
   glideTurn: number;
 }
@@ -1979,6 +1999,9 @@ for (let i = 0; i < ROACH_COUNT; i += 1) {
     walked: 0,
     dead: 0,
     gone: -1,
+    hiding: 0,
+    homing: false,
+    bolting: 0,
     flying: false,
     flight: new THREE.Vector3(),
     wasStartled: false,
@@ -2988,6 +3011,10 @@ function sendBackToPipe(unit: RoachUnit): void {
   unit.flying = false;
   unit.dead = 0;
   unit.gone = -1;
+  unit.hiding = 0;
+  unit.homing = false;
+  unit.bolting = 0;
+  unit.roach.setEscape(null);
   unit.walked = 0;
   unit.roach.root.scale.setScalar(1);
   unit.roach.revive();
@@ -2997,6 +3024,89 @@ function sendBackToPipe(unit: RoachUnit): void {
   scatterInLurk(unit.roach, pipe);
   applySurface(unit);
   log(`${units.indexOf(unit)}번이 파이프 ${pipe.index}로 돌아갔다`);
+}
+
+// ---------------------------------------------------------------------------
+// 도로 들어가기
+//
+// 바퀴는 관에서 나오기만 했다. 한 번 나오면 영영 방을 돌아다니고, 구멍은
+// 그냥 나오는 자리였다. 진짜 바퀴는 반대다 — 놀라면 제일 먼저 틈으로
+// 들어가고, 사람이 기억하는 그림도 그쪽이다. 불을 켰을 때 사라지는 꼬리.
+//
+// 길은 이미 다 있었다. 모서리는 양방향이라 방에서 관으로 넘어가는 것도
+// 원래 됐다 — 다만 넘어가자마자 경계가 도로 밀어냈다. 구멍이 깨어나면
+// 복도 경계가 '밖으로'(drift 0)가 되기 때문이다. 그래서 넘어간 놈 하나만
+// 그 설정에서 빼 준다. 들어간 놈은 안쪽을 서성이다 한참 뒤에 다시 나온다.
+// ---------------------------------------------------------------------------
+
+/** 관에 들어간 놈이 안에서 머무는 시간(초). */
+const HIDE_MIN = 5;
+const HIDE_MAX = 13;
+
+/** 이 거리 안에서 놀라야 구멍으로 달린다(m). 너무 멀면 가다 잊는다. */
+const HOME_RANGE = 1.2;
+/** 놀람이 가신 뒤로도 이만큼 더 달린다(초). */
+const BOLT_TIME = 2.5;
+
+/**
+ * 놀란 놈을 구멍 쪽으로 틀어 준다.
+ *
+ * 길은 원래 다 있었다. 모서리는 양방향이라 방에서 관으로 넘어가는 것도
+ * 처음부터 됐다 — 그런데 150초를 돌려도 한 마리도 안 들어갔다. 3m짜리
+ * 벽에서 4cm 구멍은 돌아다니다 우연히 밟을 수 있는 크기가 아니다.
+ *
+ * 그래서 달아날 자리를 구멍으로 못박는다. '가고 싶은 방향'(drift)으로는
+ * 안 된다 — 달아나는 중에는 그게 아예 안 쓰이고(놀란 순간 정해진 쪽으로
+ * 내달린다), 실제로 줘 봤더니 구멍에서 0.48m였던 놈이 0.82m까지 멀어졌다.
+ *
+ * 손을 피해 달아나는 게 아니라 구멍으로 달리는 것이라, 손 쪽으로 달려들
+ * 때도 있다 — 진짜 바퀴가 그렇다. 틈이 손보다 급하다.
+ *
+ * @returns 틀어 줬으면 true
+ */
+function aimAtMouth(unit: RoachUnit): boolean {
+  let nearest: Pipe | null = null;
+  let shortest = HOME_RANGE;
+
+  for (const pipe of pipes) {
+    if (!pipe.placed || pipe.host !== unit.surface) continue;
+    const dx = pipe.mouth.x - unit.roach.root.position.x;
+    const dz = pipe.mouth.z - unit.roach.root.position.z;
+    const away = Math.hypot(dx, dz);
+    if (away >= shortest) continue;
+    shortest = away;
+    nearest = pipe;
+  }
+
+  if (nearest === null) return false;
+  unit.roach.setEscape(nearest.mouth.x, nearest.mouth.z);
+  unit.homing = true;
+  return true;
+}
+
+/**
+ * 방에서 관으로 기어들어 갔다. 한동안 안에 둔다.
+ *
+ * 면의 설정이 아니라 이 한 마리에게만 준다. 같은 관의 다른 놈들은 계속
+ * 나와야 한다 — 하나가 숨었다고 구멍이 닫히는 게 아니다.
+ */
+function hideInside(unit: RoachUnit): void {
+  unit.hiding = HIDE_MIN + Math.random() * (HIDE_MAX - HIDE_MIN);
+  unit.homing = false;
+  unit.bolting = 0;
+  // 들어왔으니 달아날 데도 지운다. 안 지우면 관 안에서 구멍 자리를 향해
+  // 계속 달린다 — 그 좌표는 이제 다른 면의 것이다.
+  unit.roach.setEscape(null);
+  // 깊은 쪽을 서성이게 한다. 입구에 서 있으면 숨은 게 아니라 걸터앉은 것이다.
+  unit.roach.setBounds(
+    CORRIDOR_HALF_X,
+    LURK_CENTER_Z,
+    LURK_RADIUS,
+    unit.surface.boundGapHalfWidth,
+  );
+  unit.roach.setDrift(null); // 목적 없이 서성인다
+  unit.roach.setExitZ(null); // 나가는 문은 잠시 잊는다
+  log(`${units.indexOf(unit)}번이 관으로 숨었다`);
 }
 
 /**
@@ -3554,6 +3664,30 @@ function stepFrame(time: DOMHighResTimeStamp, frame?: XRFrame): void {
     viewerLocal.copy(viewerPosition);
     unit.surface.node.worldToLocal(viewerLocal);
 
+    // 숨어 있던 시간이 다 됐으면 면의 설정으로 돌아간다 — 구멍이 깨어
+    // 있으면 그건 '밖으로'라, 알아서 다시 기어 나온다.
+    if (unit.hiding > 0) {
+      unit.hiding -= dt;
+      if (unit.hiding <= 0) {
+        unit.hiding = 0;
+        applySurface(unit);
+      }
+    } else {
+      // 놀란 놈은 구멍으로 달린다.
+      //
+      // 놀람이 가신 뒤에도 잠깐 더 달린다. 놀라는 주기는 1초 남짓이라
+      // 그때 끊으면 구멍을 한 뼘 앞에 두고 멈춰 서서 더듬이를 닦는다.
+      if (unit.roach.isStartled()) unit.bolting = BOLT_TIME;
+      else if (unit.bolting > 0) unit.bolting -= dt;
+
+      const running = unit.bolting > 0 && aimAtMouth(unit);
+      if (!running && unit.homing) {
+        unit.homing = false;
+        unit.bolting = 0;
+        unit.roach.setEscape(null);
+      }
+    }
+
     unit.roach.update(dt, 1, viewerLocal);
 
     // ── 관 벽은 진짜 벽이다 ──
@@ -3597,7 +3731,10 @@ function stepFrame(time: DOMHighResTimeStamp, frame?: XRFrame): void {
         unit.crossing.setPipe(entered.index);
       }
 
+      // 방에서 관으로 기어들어 갔다. 숨은 것이다.
+      const hid = corridors.has(next) && !corridors.has(unit.surface);
       unit.surface = next;
+      if (hid) hideInside(unit);
     }
 
     // ── 높은 데서 놀라면 날개를 편다 ──
@@ -3907,6 +4044,27 @@ Object.assign(window, {
     setFakePinch(fakePinchAt, 0.09, tossVelocity, fakePinchYaw, fakePinchRoll);
     return tossVelocity.toArray();
   },
+  // 지금 구멍으로 달리고 있는지, 구멍이 어느 쪽인지.
+  home: (which = 0) => {
+    const unit = units[which];
+    if (unit === undefined) return '그런 바퀴 없음';
+    const pipe = pipes.find((p) => p.placed && p.host === unit.surface);
+    return {
+      놀람: unit.roach.isStartled(),
+      달리는중: unit.homing,
+      남은달리기: +unit.bolting.toFixed(1),
+      숨음: +unit.hiding.toFixed(1),
+      면: SURFACE_NAMES.get(unit.surface) ?? '?',
+      구멍: pipe === undefined ? '이 면엔 없음' : pipe.index,
+      거리:
+        pipe === undefined
+          ? -1
+          : +Math.hypot(
+              pipe.mouth.x - unit.roach.root.position.x,
+              pipe.mouth.z - unit.roach.root.position.z,
+            ).toFixed(2),
+    };
+  },
   // 소리가 깨어 있는지, 지금 몇 자리가 울리는지.
   sound: () => sounds.state(),
   // 소리를 직접 내 본다. 자리는 그 바퀴 위.
@@ -3928,6 +4086,7 @@ Object.assign(window, {
       당김: +unit.pull.toFixed(2),
       뜯김: unit.roach.isTorn(),
       죽은지: +unit.dead.toFixed(1),
+      숨음: +unit.hiding.toFixed(1),
       사라짐: unit.gone < 0 ? '-' : +unit.gone.toFixed(2),
       비행: unit.flying ? +unit.flight.length().toFixed(2) : 0,
       활강: unit.roach.isGliding(),

@@ -219,6 +219,18 @@ export interface Roach {
   setStretch(k: number): void;
   /** 두 동으로 끊는다. 짜부와 달리 눌리지 않고, 가운데가 벌어진다. */
   tear(): void;
+  /**
+   * 달아날 자리를 정해 준다(면 로컬 XZ). null이면 아무 데나 달아난다.
+   *
+   * 놀란 바퀴가 실제로 하는 일은 '멀어지기'가 아니라 '틈으로 들어가기'다.
+   * 그런데 달아나는 상태에서는 '가고 싶은 방향'(drift)이 아예 안 쓰인다 —
+   * 놀란 순간 정해진 방향으로 그냥 내달리기 때문이다. 그쪽으로 꺾어 주는
+   * 길이 따로 있어야 한다.
+   *
+   * 정해져 있는 동안에는 멈추지도 않는다. 달아나다 말고 서면 그건 달아나는
+   * 게 아니다.
+   */
+  setEscape(x: number | null, z?: number): void;
   /** 끊어졌는지. */
   isTorn(): boolean;
   /**
@@ -1112,6 +1124,9 @@ export function makeRoach(): Roach {
   let pullT = 0;
   /** 끊어진 뒤 흐른 시간. 두 동이 벌어지는 게 이걸로 돈다(0~1). */
   let tornT = 0;
+  /** 달아날 자리(면 로컬). null이면 정해진 데가 없다. */
+  let escapeX: number | null = null;
+  let escapeZ = 0;
   /** 뒷동을 떼어 내보냈는지. 그 뒤로는 그 그룹을 건드리지 않는다. */
   let backGone = false;
   /** 날기 시작한 뒤 흐른 시간(초). 날개가 펴지고 퍼덕이는 주기가 이걸로 돈다. */
@@ -1178,6 +1193,24 @@ export function makeRoach(): Roach {
   // 벌레가 벌레로 보이는 건 다리가 아니라 '달리다 뚝 멈추고 한참 가만히
   // 있다가 또 달리는' 리듬에서 온다. 그래서 멈추는 구간이 가장 길다.
   // ───────────────────────────────────────────────────────────────────────
+  /**
+   * 달아날 자리가 정해져 있으면 그쪽으로 꺾는다.
+   *
+   * 피하기(dt*6)보다는 무르고 성향(dt*1.5)보다는 세다. 레일처럼 곧장 가면
+   * 유도탄이고, 성향만큼 무르면 4cm짜리 구멍을 영영 못 찾는다.
+   *
+   * @returns 꺾었으면 true. 그러면 평소의 방향 틀기는 건너뛴다.
+   */
+  function steerToEscape(dt: number): boolean {
+    if (escapeX === null) return false;
+    const want = Math.atan2(escapeX - root.position.x, escapeZ - root.position.z);
+    heading += wrapAngle(want - heading) * Math.min(1, dt * 3);
+    // 가는 동안에는 멈추지 않는다. 놀라서 달리는 주기가 끝나도 구멍까지는
+    // 간다 — 달아나다 말고 서는 건 달아나는 게 아니다.
+    targetSpeed = Math.max(targetSpeed, MAX_SPEED * 0.8);
+    return true;
+  }
+
   function scare(x: number, z: number): void {
     if (state !== 'wander') return;
     state = 'startle';
@@ -1230,7 +1263,7 @@ export function makeRoach(): Roach {
 
     if (state === 'flee') {
       stateTimer -= dt;
-      heading += turnRate * dt;
+      if (!steerToEscape(dt)) heading += turnRate * dt;
       if (stateTimer <= 0) {
         state = 'wander';
         targetSpeed = 0;
@@ -1267,7 +1300,7 @@ export function makeRoach(): Roach {
       }
     }
 
-    heading += turnRate * dt;
+    if (!steerToEscape(dt)) heading += turnRate * dt;
 
     // ── 서로 비키기 ──
     //
@@ -2000,6 +2033,10 @@ export function makeRoach(): Roach {
       // 끊어지는 자리는 아직 공중이다. 바닥 자국까지 같이 켜면 허공에 검은
       // 판이 떠 있게 된다 — 내려앉은 뒤에 켠다(land).
       gore.floor.visible = false;
+    },
+    setEscape(x, z = 0) {
+      escapeX = x;
+      escapeZ = z;
     },
     isTorn() {
       return state === 'torn';

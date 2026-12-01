@@ -11,6 +11,7 @@ import {
 } from './portal-crossing';
 import type { PipeCrossing } from './portal-crossing';
 import { makeInstanceBatch } from './instance-batch';
+import { makeSounds } from './sound';
 import { makeProps } from './props';
 import type { Prop } from './props';
 import { makeHandTracker } from './hands';
@@ -111,6 +112,14 @@ const camera = new THREE.PerspectiveCamera(
 // 세션 밖 2D 미리보기를 서 있는 눈높이에 맞춘다. 세션에 들어가면 이 값은
 // 헤드셋 포즈에 덮여 사라지므로, 순전히 맥 브라우저에서 확인하기 위한 것이다.
 camera.position.set(0, 1.3, 0);
+
+// 소리. 듣는 귀는 카메라에 매단다 — 세션에서는 머리 포즈가 이 카메라로
+// 들어오므로, 머리를 돌리면 소리도 같이 돈다. 소리 자체는 사용자가 뭔가
+// 누르기 전에는 나지 않는다(자동재생 정책). 깨우는 건 'AR 시작' 버튼이다.
+const sounds = makeSounds(camera, scene);
+// 세션에 못 들어가는 데서도(데스크톱 미리보기) 아무 데나 한 번 누르면
+// 깨어난다. 소리가 나는지 기기 없이 확인할 길이 이것뿐이다.
+window.addEventListener('pointerdown', () => sounds.resume(), { once: true });
 
 window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
@@ -2066,6 +2075,14 @@ const debugPanel = makeDebugPanel([
     press: repickPipes,
   },
   {
+    // 조용히 봐야 할 자리가 있다. 면접장에서 벌레 터지는 소리를 틀 수는 없다.
+    label: '소리',
+    isOn: () => sounds.isOn(),
+    press: () => {
+      sounds.setOn(!sounds.isOn());
+    },
+  },
+  {
     // 벌레를 못 보는 사람에게 보여 줄 때. 겉모습만 바뀐다.
     label: '안전',
     isOn: () => safeMode,
@@ -2249,6 +2266,8 @@ function applySmashes(hands: TrackedHand[]): void {
 
       unit.roach.squash();
       squashed += 1;
+      unit.roach.root.getWorldPosition(roachWorld);
+      sounds.crunch(roachWorld);
       // 때린 세기는 패널에 적는다. 기기에서 기준을 다시 맞출 때 쓴다.
       lastSmash = `${hand.peakSpeed.toFixed(1)}m/s · ${(-facing).toFixed(2)}`;
     }
@@ -2424,6 +2443,7 @@ function pullApart(unit: RoachUnit, point: THREE.Vector3): void {
   unit.heldAlso = null;
   unit.roach.tear();
   squashed += 1;
+  sounds.rip(point);
   lastSmash = '뜯김';
   handOverHalf(unit, puller);
   log(`${units.indexOf(unit)}번을 뜯었다`);
@@ -2858,6 +2878,8 @@ function crushWith(prop: Prop, from: THREE.Vector3, to: THREE.Vector3): void {
 
     unit.roach.squash();
     squashed += 1;
+    // roachWorld는 바로 위에서 이 바퀴의 자리로 채워 뒀다.
+    sounds.crunch(roachWorld);
     lastSmash = prop.label;
   }
 }
@@ -2943,6 +2965,9 @@ function updateProps(dt: number): void {
     landed.node.getWorldQuaternion(propQuat);
     propNormal.set(0, 1, 0).applyQuaternion(propQuat);
     prop.node.position.copy(propPoint).addScaledVector(propNormal, prop.rest);
+    // 미끄러지기 시작하는 쪽이 아니라 처음 닿는 순간에만 낸다. 미끄러지는
+    // 동안 매 프레임 내면 소리가 드르륵 갈린다.
+    sounds.tap(prop.node.position, prop.flight.length() / 2.5);
 
     if (propNormal.y > 0.5) {
       // 수평면이다. 눕고, 가던 쪽으로 미끄러진다.
@@ -3326,6 +3351,10 @@ function stepFrame(time: DOMHighResTimeStamp, frame?: XRFrame): void {
         unit.surface = landed;
         unit.roach.placeOn(landed.node, landPoint.x, landPoint.z, unit.roach.getHeading());
         applySurface(unit);
+        // 닿는 소리. 세게 던진 것은 세게 닿는다 — 활강해 내려앉은 놈까지
+        // 똑같이 '툭' 하면 그건 떨어진 게 아니라 놓인 것이다.
+        unit.roach.root.getWorldPosition(roachWorld);
+        sounds.tap(roachWorld, unit.flight.length() / 2);
         unit.roach.land();
         // land가 놀래킨다. 그 놀람으로 또 날아오르면 벽에서 벽으로 끝없이
         // 건너뛴다 — 실제로 한 번 던진 놈이 두 번 연달아 날았다. 내려앉은
@@ -3705,6 +3734,18 @@ Object.assign(window, {
     setFakePinch(fakePinchAt, 0.09, tossVelocity, fakePinchYaw, fakePinchRoll);
     return tossVelocity.toArray();
   },
+  // 소리가 깨어 있는지, 지금 몇 자리가 울리는지.
+  sound: () => sounds.state(),
+  // 소리를 직접 내 본다. 자리는 그 바퀴 위.
+  boom: (which = 0, kind = '짜부') => {
+    const unit = units[which];
+    if (unit === undefined) return '그런 바퀴 없음';
+    unit.roach.root.getWorldPosition(roachWorld);
+    if (kind === '뜯김') sounds.rip(roachWorld);
+    else if (kind === '툭') sounds.tap(roachWorld, 1);
+    else sounds.crunch(roachWorld);
+    return sounds.state();
+  },
   // 누가 손에 있고 누가 떨어지는 중인지.
   hands: () =>
     units.map((unit, i) => ({
@@ -3983,6 +4024,11 @@ async function startSession(): Promise<void> {
 }
 
 enterButton.addEventListener('click', () => {
+  // 소리는 사용자 제스처 안에서만 깨어난다. 이 버튼이 이 작품에서 사람이
+  // 처음 누르는 것이고, 사실상 유일하게 누르는 것이다 — 세션 안에서는
+  // DOM 버튼이 없다. 세션이 열리기를 기다리면 늦는다.
+  sounds.resume();
+
   // 전환 중에는 잠근다. 메타 버튼으로 세션에서 나온 직후 바로 누르면,
   // 'end' 이벤트는 이미 왔는데 런타임은 아직 세션을 정리하는 중이라
   // requestSession이 InvalidStateError로 터진다.

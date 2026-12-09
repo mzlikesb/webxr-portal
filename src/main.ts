@@ -17,6 +17,7 @@ import { makeProps } from './props';
 import type { Prop } from './props';
 import { makeHandTracker } from './hands';
 import type { TrackedHand } from './hands';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { makeDebugPanel } from './debug-panel';
 import type { DebugButton, DebugSetting } from './debug-panel';
 import {
@@ -882,16 +883,47 @@ function tryPlacePipes(viewer: THREE.Object3D, now: number): void {
 }
 
 /** [미리보기 전용] 자리가 난수라, 뚫린 데로 카메라를 데려간다. */
+/**
+ * 세션 밖에서 마우스·손가락으로 둘러보는 조작.
+ *
+ * 헤드셋이 없는 사람에게 보여 줄 수 있는 화면이 이것뿐인데, 시점이 못박혀
+ * 있으면 어두운 화면에 작은 원판 하나가 떠 있는 것으로 끝난다. 끌어서 돌리고
+ * 굴려서 당길 수 있어야 구멍 속을 들여다보고 바퀴가 벽을 타는 것을 본다.
+ *
+ * 세션에 들어가면 꺼진다. 거기서는 머리가 카메라고, 조작이 살아 있으면
+ * three가 매 프레임 덮어쓰는 행렬과 싸운다.
+ */
+const orbit = new OrbitControls(camera, renderer.domElement);
+orbit.enableDamping = true;
+orbit.dampingFactor = 0.08;
+// 4cm짜리를 들여다보는 작품이라 아주 가까이까지 붙을 수 있어야 한다.
+orbit.minDistance = 0.12;
+orbit.maxDistance = 4;
+// 바닥을 뚫고 내려가면 방 바깥이다.
+orbit.maxPolarAngle = Math.PI * 0.86;
+orbit.target.set(0, 1.2, -1.3);
+
+/**
+ * 미리보기 시점을 구멍 앞으로 데려간다.
+ *
+ * 0.5m에서 보던 것을 0.32m로 당겼다. 멀리서 보면 구멍이 동전만 하고, 그
+ * 안에서 나오는 4cm짜리는 점이다 — 처음 보는 사람이 그 점을 바퀴로 알아볼
+ * 수는 없다.
+ */
 function aimPreviewCamera(pipe = pipes.find((p) => p.placed)): void {
   if (pipe === undefined) return;
   portalNormal.set(0, 0, 1).applyQuaternion(pipe.group.quaternion);
   portalUp.set(0, 1, 0).applyQuaternion(pipe.group.quaternion);
   camera.position
     .copy(pipe.group.position)
-    .addScaledVector(portalNormal, 0.5)
+    .addScaledVector(portalNormal, 0.32)
     // 입구를 정면으로 꽉 채우면 나온 바퀴가 어디로 가는지 안 보인다.
-    .addScaledVector(portalUp, 0.25);
+    .addScaledVector(portalUp, 0.16);
   camera.lookAt(pipe.group.position);
+  // 조작이 들고 있는 중심도 같이 옮긴다. 안 옮기면 다음 프레임에 조작이
+  // 옛 중심 기준으로 카메라를 되돌려 놓는다.
+  orbit.target.copy(pipe.group.position);
+  orbit.update();
 }
 
 /**
@@ -3784,6 +3816,11 @@ function stepFrame(time: DOMHighResTimeStamp, frame?: XRFrame): void {
     hands = fakeHands;
   }
 
+  // 둘러보기 조작은 세션 밖에서만 산다. 세션에서는 머리가 카메라다.
+  orbit.enabled = frame === undefined;
+  // 감쇠를 켜 뒀으므로 손을 뗀 뒤에도 매 프레임 불러야 미끄러지듯 멎는다.
+  if (orbit.enabled) orbit.update();
+
   // 집기가 먼저다. 쥐고 있는 놈은 건드리기도 때리기도 건너뛰어야 한다.
   frameHands = hands;
   applyGrabs(hands);
@@ -4130,6 +4167,9 @@ Object.assign(window, {
   view: (px = 0, py = 1.2, pz = -0.9, tx = 0, ty = 1.2, tz = -1.3) => {
     camera.position.set(px, py, pz);
     camera.lookAt(tx, ty, tz);
+    // 조작이 중심을 들고 있다. 안 옮기면 다음 프레임에 도로 끌려간다.
+    orbit.target.set(tx, ty, tz);
+    orbit.update();
     return camera.position.toArray().map((c) => +c.toFixed(2));
   },
   /**
@@ -4751,8 +4791,16 @@ function showCard(why: string): void {
 
   // 닫으면 가짜 방이 그대로 돌아간다. 헤드셋이 없는 사람에게 보여 줄 수 있는
   // 건 그것뿐이고, 아무것도 안 보여 주는 것보다는 낫다.
+  const hint = document.querySelector('#hint') as HTMLElement;
   peek.addEventListener('click', () => {
     card.hidden = true;
+    // 끌 수 있다는 걸 말해 주지 않으면 아무도 안 끈다. 한 번 끌면 치운다.
+    hint.hidden = false;
+    const done = (): void => {
+      hint.hidden = true;
+    };
+    renderer.domElement.addEventListener('pointerdown', done, { once: true });
+    renderer.domElement.addEventListener('wheel', done, { once: true });
   });
 }
 

@@ -90,6 +90,24 @@
       }
       #status[hidden] { display: none; }
 
+      /* 끌어서 돌릴 수 있다는 한 줄. 한 번 끌면 사라진다. */
+      #hint {
+        position: fixed;
+        z-index: 1;
+        left: 50%;
+        bottom: 22px;
+        transform: translateX(-50%);
+        padding: 8px 16px;
+        border-radius: 999px;
+        background: rgba(20, 24, 30, 0.8);
+        color: #9fb6cc;
+        font-family: system-ui, -apple-system, 'Apple SD Gothic Neo', sans-serif;
+        font-size: 13px;
+        pointer-events: none;
+        white-space: nowrap;
+      }
+      #hint[hidden] { display: none; }
+
       /* ── 못 여는 기기에 띄우는 안내 ── */
       #card {
         position: fixed;
@@ -174,6 +192,8 @@
         </div>
       </div>
     </div>
+
+    <p id="hint" hidden>끌어서 돌리고, 굴려서 당겨 보세요</p>
 
     <script type="module" src="/src/main.ts"></script>
   </body>

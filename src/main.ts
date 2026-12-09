@@ -48,6 +48,28 @@ import type { SurfaceEdge, WalkSurface } from './walk-surface';
 const enterButton = document.querySelector('#enter') as HTMLButtonElement;
 const statusElement = document.querySelector('#status') as HTMLPreElement;
 
+// ── 개발용 로그는 접어 둔다 ──
+//
+// 이 로그는 헤드셋에서 세션을 나온 뒤 읽으려고 둔 것이다. 그런데 늘 켜져
+// 있던 탓에, PC나 폰으로 이 주소를 연 사람은 UA 문자열과 평면 목록이 화면을
+// 가득 채운 것을 먼저 봤다. 포트폴리오로 보내는 주소에서 그건 '만들다 만
+// 페이지'로 읽힌다. ?log로 열고 들어오거나 버튼으로 편다.
+const logButton = document.querySelector('#logbtn') as HTMLButtonElement;
+const search = new URLSearchParams(window.location.search);
+statusElement.hidden = !search.has('log');
+/**
+ * 미리보기에서 손바닥 패널까지 띄울지.
+ *
+ * 로그와 같이 간다. 헤드셋이 없는 사람에게 '그래도 보기'로 보여 주는 화면에
+ * fps와 드로우콜이 떠 있으면 작품이 아니라 개발 화면이 된다. 세션 안에서는
+ * 이 값과 무관하게 늘 뜬다 — 거기서는 그게 유일한 계기판이다.
+ */
+let showPanelInPreview = !statusElement.hidden;
+logButton.addEventListener('click', () => {
+  statusElement.hidden = !statusElement.hidden;
+  showPanelInPreview = !statusElement.hidden;
+});
+
 function log(line: string): void {
   console.log('[mr]', line);
   statusElement.textContent += line + '\n';
@@ -2046,7 +2068,7 @@ window.addEventListener('pointerdown', () => sounds.resume(), { once: true });
  * 건 이미 늦었다 — 링크를 받은 사람이 처음 보는 화면부터 그쪽이어야 한다.
  * 세션 안에서는 손바닥 패널로 껐다 켠다.
  */
-let safeMode = new URLSearchParams(window.location.search).has('safe');
+let safeMode = search.has('safe');
 
 function applySafeMode(): void {
   for (const unit of units) unit.roach.setSafe(safeMode);
@@ -3782,6 +3804,8 @@ function stepFrame(time: DOMHighResTimeStamp, frame?: XRFrame): void {
       // 한 개도 안 생긴다 — VR에서는 그 쓰레기가 모였다 터질 때 프레임이 튄다.
       panelHands = hands;
       debugPanel.update(hands, viewerPosition);
+      // 미리보기에서는 로그를 폈을 때만 같이 띄운다.
+      if (useFakeRoom && !showPanelInPreview) debugPanel.group.visible = false;
       // three는 깊이가 처음 들어온 프레임에야 가림 판을 만든다. 한 번만
       // 맞춰 두면 그 뒤로 켜지는 것을 놓친다.
       applyOcclusion();
@@ -4705,6 +4729,33 @@ enterButton.addEventListener('click', () => {
 //    맥의 LAN IP로 http 접속하면 여기서 바로 걸린다 — 그게 adb reverse를
 //    쓰는 이유다.
 // ---------------------------------------------------------------------------
+/**
+ * 못 여는 기기에 안내를 띄운다.
+ *
+ * 이 주소를 받은 사람 대부분은 헤드셋을 쓰고 있지 않다. 전에는 그 사람에게
+ * 'immersive-ar 미지원'이라고 적힌 회색 버튼과 디버그 로그 더미가 전부였다 —
+ * 무슨 작품인지, 뭐가 있어야 열리는지, 지금 보이는 어두운 화면이 무엇인지
+ * 알 길이 없었다.
+ *
+ * @param why 이 기기에서 왜 안 되는지. 한 줄이면 된다.
+ */
+function showCard(why: string): void {
+  const card = document.querySelector('#card') as HTMLDivElement;
+  const reason = document.querySelector('#why') as HTMLElement;
+  const peek = document.querySelector('#peek') as HTMLButtonElement;
+
+  reason.textContent = why;
+  card.hidden = false;
+  // 못 누르는 버튼은 치운다. 왜 안 되는지는 카드가 적고 있다.
+  enterButton.hidden = true;
+
+  // 닫으면 가짜 방이 그대로 돌아간다. 헤드셋이 없는 사람에게 보여 줄 수 있는
+  // 건 그것뿐이고, 아무것도 안 보여 주는 것보다는 낫다.
+  peek.addEventListener('click', () => {
+    card.hidden = true;
+  });
+}
+
 async function checkSupport(): Promise<void> {
   log('UA: ' + navigator.userAgent);
   log('secure context: ' + window.isSecureContext);
@@ -4712,6 +4763,13 @@ async function checkSupport(): Promise<void> {
   if (navigator.xr === undefined) {
     enterButton.textContent = 'WebXR 없음';
     log('navigator.xr이 없음 (secure context가 아니거나 WebXR 미지원 브라우저)');
+    // 평면이 영영 오지 않는 건 여기도 같다. 가짜 방으로 돌린다.
+    useFakeRoom = true;
+    showCard(
+      window.isSecureContext
+        ? 'WebXR을 지원하지 않는 브라우저입니다 (사파리·대부분의 PC 브라우저)'
+        : 'https가 아니라 WebXR이 꺼져 있습니다',
+    );
     return;
   }
 
@@ -4722,6 +4780,7 @@ async function checkSupport(): Promise<void> {
     enterButton.textContent = 'immersive-ar 미지원';
     // 여기서는 진짜 평면이 영영 오지 않는다. 가짜 방을 먹여 눈으로 볼 수 있게.
     useFakeRoom = true;
+    showCard('WebXR은 있지만 이 기기로는 혼합현실 세션을 열 수 없습니다');
     return;
   }
 

@@ -4,7 +4,7 @@ Quest 3 브라우저에서 도는 WebXR 혼합현실 콘텐츠. 패스스루로 
 
 **데모: https://mr-wall-portal.pages.dev** — Quest 3 브라우저에서 실행됨. 바퀴 세이프 모드 : 주소 뒤에 `?safe`.
 
-!(docs/demo.gif)
+![](docs/demo.gif)
 
 ## 실행방법
 

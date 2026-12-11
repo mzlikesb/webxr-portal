@@ -993,7 +993,14 @@ export function makeRoach(): Roach {
   root.add(model);
   // root는 미터 단위이고 Y 회전만 하므로, 그림자를 여기 붙이면 몸이
   // 앞뒤로 숙이거나 좌우로 기울어도 바닥에 평평하게 붙어 있다.
-  root.add(makeContactShadow());
+  // 접촉 그림자는 '닿아 있다'를 말하는 얼룩이다. 손에 들려 공중에 있거나
+  // 날아가는 중에는 닿아 있는 데가 없는데, root에 매달려 있는 탓에 몸을
+  // 따라 허공으로 같이 올라갔다 — 들어 올리면 4cm 밑에 검은 판이 같이
+  // 떠다녔다. 끄고 켜는 건 메시가 아니라 그룹으로 해야 한다(배칭이 메시의
+  // visible을 쓴다).
+  const shadowGroup = new THREE.Group();
+  shadowGroup.add(makeContactShadow());
+  root.add(shadowGroup);
 
   // 짜부러질 때 드러날 것들. root에 붙인다 — 미터 단위에 Y 회전만 하는
   // 좌표계라, 몸이 어떻게 눌리든 자국은 바닥에 평평하게 붙어 있다.
@@ -2111,6 +2118,7 @@ export function makeRoach(): Roach {
       // 다른 손에 있거나 바닥에 있다.
       if (state === 'squashed' || state === 'torn' || state === 'glide') return;
       state = 'glide';
+      shadowGroup.visible = false;
       glideT = 0;
       speed = 0;
       targetSpeed = 0;
@@ -2125,6 +2133,7 @@ export function makeRoach(): Roach {
     hold() {
       if (state === 'squashed' || state === 'held') return;
       state = 'held';
+      shadowGroup.visible = false;
       heldT = 0;
       pullT = 0;
       speed = 0;
@@ -2135,6 +2144,8 @@ export function makeRoach(): Roach {
       return state === 'held';
     },
     land() {
+      // 어디든 닿았으니 그림자가 돌아온다.
+      shadowGroup.visible = true;
       // 끊어진 놈이 내려앉았다. 이제야 바닥 자국을 켠다.
       if (state === 'torn') {
         gore.floor.visible = true;
@@ -2158,6 +2169,7 @@ export function makeRoach(): Roach {
       squashT = 0;
       pullT = 0;
       tornT = 0;
+      shadowGroup.visible = true;
       putBackTogether();
       gore.group.visible = false;
       gore.floor.visible = true;

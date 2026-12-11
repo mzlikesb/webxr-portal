@@ -2315,6 +2315,17 @@ const RENDER_SETTINGS: DebugSetting[] = [
     (value) => `${value.toFixed(1)}× (다음 세션)`,
   ),
   numberSetting(
+    '쥔 자리',
+    -0.02,
+    0.03,
+    0.002,
+    () => hangDrop,
+    (value) => {
+      hangDrop = value;
+    },
+    (value) => `${(value * 1000).toFixed(0)}mm`,
+  ),
+  numberSetting(
     '환경맵',
     0,
     1.5,
@@ -2641,8 +2652,17 @@ const PINCH_CLOSE = 0.035;
 const PINCH_OPEN = 0.06;
 /** 집는 자리에서 이 거리 안의 바퀴를 집는다(m). */
 const GRAB_RADIUS = 0.055;
-/** 손가락 끝에서 이만큼 아래에 매달린다(m). 등을 집었으니 몸은 조금 밑이다. */
-const HANG_DROP = 0.008;
+/**
+ * 손가락 끝에서 이만큼 아래에 매달린다(m).
+ *
+ * '등을 집었으니 몸은 조금 밑'이라고 8mm를 줬는데, 헤드셋에서 보니 그
+ * 8mm가 손가락과 몸 사이의 빈 틈으로 읽혔다 — 쥔 게 아니라 손끝에 띄워
+ * 놓은 것으로 보인다. 0이면 집은 자리가 손가락 사이에 정확히 박힌다.
+ *
+ * 눈으로 맞춰야 하는 값이라 패널 설정 탭에 올려 뒀다. 음수면 손가락보다
+ * 위로 올라간다.
+ */
+let hangDrop = 0;
 /**
  * 놓았을 때의 낙하 가속도(m/s²).
  *
@@ -2714,7 +2734,7 @@ function carryRoach(unit: RoachUnit, hand: TrackedHand, point: THREE.Vector3): v
   grabLocal.copy(point);
   node.worldToLocal(grabLocal);
   unit.roach.root.position.copy(grabLocal);
-  unit.roach.root.position.y -= HANG_DROP;
+  unit.roach.root.position.y -= hangDrop;
 
   // 로컬 +Y가 등, +Z가 머리다. 오른손 좌표계라 X = Y × Z.
   handRight.crossVectors(hand.palmNormal, hand.palmUp);
